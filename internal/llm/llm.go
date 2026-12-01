@@ -14,6 +14,7 @@ import (
 	"saahil.local/brain/internal/config"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 )
@@ -38,6 +39,15 @@ type Result struct {
 type Runner interface {
 	Run(ctx context.Context, call Call) (Result, error)
 }
+
+// Prober is a Runner that can check its route before a run spends any step on it. Fake has no route, so it is not one.
+type Prober interface {
+	Probe(ctx context.Context) (Result, error)
+}
+
+// ProbeWithin bounds a probe. A route that answers does so in seconds; one that never answers otherwise holds each
+// call for the CLI's 600 s request timeout times its retries.
+const ProbeWithin = 2 * time.Minute
 
 // ModelError is a call the model side refused or cut short (budget hit, error result). It still cost money, so the
 // Result next to it carries the cost; retrying it would pay again, so callers must not retry.
@@ -108,6 +118,18 @@ func (c Claude) Run(ctx context.Context, call Call) (Result, error) {
 	var modelErr *ModelError
 	if err != nil && !errors.As(err, &modelErr) && runErr != nil {
 		return Result{}, fmt.Errorf("claude: %w (stderr %d bytes)", runErr, stderr.Len())
+	}
+	return res, err
+}
+
+// Probe asks the route for one word through the same CLI, wrapper and key a step uses.
+func (c Claude) Probe(ctx context.Context) (Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, ProbeWithin)
+	defer cancel()
+	res, err := c.Run(ctx, Call{Skill: "Answer with the single word ok.", Input: "ok", Model: config.ModelBulk,
+		MaxBudgetUSD: 0.05})
+	if err != nil && ctx.Err() != nil {
+		return res, fmt.Errorf("no answer in %s", ProbeWithin)
 	}
 	return res, err
 }

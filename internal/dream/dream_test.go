@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -285,6 +286,41 @@ func TestMaterialWaitsWhenItsStepDidNotRun(t *testing.T) {
 	second := runDream(t, acts, Input{Force: true}, t0.Add(time.Hour))
 	if second.Material.Captures != 1 || !step(second, "file").Called {
 		t.Fatalf("the capture did not wait: material=%+v file=%+v", second.Material, step(second, "file"))
+	}
+}
+
+// deadRoute is a model route that never answers: its probe gets nothing back, and so would any call made after it.
+type deadRoute struct{ runs, probes atomic.Int32 }
+
+func (d *deadRoute) Run(context.Context, llm.Call) (llm.Result, error) {
+	d.runs.Add(1)
+	return llm.Result{}, errors.New("claude: signal: killed (stderr 0 bytes)")
+}
+
+func (d *deadRoute) Probe(context.Context) (llm.Result, error) {
+	d.probes.Add(1)
+	return llm.Result{}, errors.New("no answer in 2m0s")
+}
+
+// TestADeadModelRouteCostsOneProbeAndLeavesTheNextHourFree catches the outage shape of 11-07 and 11-27: with a route
+// that never answered, every model step waited out its 20-minute limit twice (285 min a dream), and the finished
+// dream then held the next one off for 12 h, so the brain stayed behind for hours after the route came back.
+func TestADeadModelRouteCostsOneProbeAndLeavesTheNextHourFree(t *testing.T) {
+	acts, _ := newBrain(t, 0.01)
+	route := &deadRoute{}
+	acts.LLM = route
+	t0 := time.Now().UTC()
+	first := runDream(t, acts, Input{}, t0)
+	if p := step(first, "probe"); p.Status != "failed" || !strings.Contains(p.Reason, "no answer in 2m0s") {
+		t.Fatalf("probe step: %+v", p)
+	}
+	if route.runs.Load() != 0 || route.probes.Load() != 1 {
+		t.Fatalf("model asked %d times after %d probes; a dead route must be asked once", route.runs.Load(), route.probes.Load())
+	}
+	next := runDream(t, acts, Input{}, t0.Add(time.Hour))
+	if next.Status == "skipped" || next.Material.Sessions != 1 {
+		t.Fatalf("an hour later: status=%s skipped=%q sessions=%d; the gate held the retry or the session did not wait",
+			next.Status, next.Skipped, next.Material.Sessions)
 	}
 }
 

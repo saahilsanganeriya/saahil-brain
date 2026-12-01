@@ -802,3 +802,22 @@ a new person showed steps that only ever happened by hand, and values that only 
   dreams of that week: 431 claims unverified for good become 291, for about $1.19 a day more.
 - **Rule.** Work that a cap stops is not finished work. When a cap skips a check, keep the list of what was skipped
   and let the next run with room do it, in the same bounds as other paid-for work that waits.
+
+## 52. A model route that did not answer held each dream for hours, and the next dream for 12 more
+
+- **Symptom.** From 2026-11-27 to 2026-11-30, 6 dreams in a row completed with 0 model calls and ran 285 to 325
+  minutes each. In each one, learn.batched, file, curate.cards and summarise failed with `activity StartToClose
+  timeout`, and the learn child for one session waited about 120 minutes. The same shape occurred from 2026-11-07 to
+  2026-11-09: 11 dreams in the two outages held the worker 51.9 hours. After the 11-09 outage, the route answered at
+  18:50Z, but the first dream that learned ended at 02:28Z, 7.6 hours later.
+- **Cause.** The route to the model did not answer (on the devbox, a logged-out network gave no answer to any
+  request). The `claude` CLI waits 600 s for each request and then tries again, so each call waited until its
+  20-minute limit, two times. A failed step does not stop the steps after it. Then the run that did no work set the
+  gate's clock, so the next dream waited 12 hours.
+- **Fix.** Before learn, the dream asks the route for one word in at most 2 minutes, through the same CLI, wrapper
+  and key that the steps use. If no answer comes, the `probe` step fails with the reason, every model step is
+  skipped with that reason, the material waits, and the gate's clock stays at the last dream that reached the model,
+  so the next hour tries again. On a shadow with an address that gives no answer, two dreams took 288 s and 165 s
+  and each asked the model once, and the dream one hour later ran. A route that answers did so in 1.4 to 1.9 s.
+- **Rule.** Find out that a dependency is down once, with a short bound, before spending each step's long limit on
+  it. A run that did no work must not hold off the next run.

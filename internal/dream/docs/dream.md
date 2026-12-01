@@ -31,8 +31,9 @@ not, or no input) — a missing skill, a cost stop or a failure leaves the mater
 dream the docs area starts 24 h back; older docs are the backfill's job. `notes/`, `hubs/`, `journal/` and
 `work/<box>/CARD.md` are never scanned, so the dream's own writes do not wake the next dream.
 
-Skip when nothing is new; otherwise run only if ≥ 12 h since the last dream or ≥ 30 new sessions (`--now` lifts this
-rule only). Lock: `.brain/dream.lock` (pid, start, run id), stale after 3 h.
+Skip when nothing is new; otherwise run only if ≥ 12 h since the last dream that reached the model or ≥ 30 new
+sessions (`--now` lifts this rule only). A dream whose probe got no answer does not move this clock, so the next hour
+tries again. Lock: `.brain/dream.lock` (pid, start, run id), stale after 3 h.
 
 ## LLM steps — the skill contract
 
@@ -167,6 +168,7 @@ and a file that is gone, superseded or retired, or no longer a claim does not wa
 | Call | Timeout | Retries | On final failure |
 |---|---|---|---|
 | deterministic activities (gate, snapshot, apply, git, brain CLI) | 15 min | 3, 5 s backoff ×2 | gate/snapshot/commit: run fails, state not advanced, report written; others: step recorded `failed`, run goes on |
+| probe (before learn) | 2 min (`llm.ProbeWithin`) | 1 | step `probe` `failed` with the reason (`no answer in 2m0s`, or the CLI's error); every model step after it is skipped with that reason, the material waits, and the gate's clock stays at the last dream that reached the model. A route that answers does so in about 2 s |
 | LLM step | 20 min | 2, 30 s backoff (a crash after the model answered can pay again) | step `failed`; a model-side error (budget hit, error result) is not retried and its cost is counted |
 | `brain lint` exit ≥ 2 | — | — | every file this run edited is restored from `.archive/dream/<run-id>/before/`; files it created move to `…/reverted/` |
 

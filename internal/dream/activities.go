@@ -68,7 +68,7 @@ type MaterialCounts struct {
 // are scanned — never notes/ or hubs/ — so the dream's own writes do not wake the next dream.
 type State struct {
 	LastRunID  string               `json:"last_run_id"`
-	LastRun    time.Time            `json:"last_run"`
+	LastRun    time.Time            `json:"last_run"` // start of the last dream that reached the model: the gate's clock
 	Watermarks map[string]time.Time `json:"watermarks"`
 }
 
@@ -87,6 +87,7 @@ type GateResult struct {
 	BigDocs  []Material
 	Prev     map[string]time.Time
 	Next     map[string]time.Time // per area; applied only for areas whose step ran
+	LastRun  time.Time
 }
 
 const bigDocBytes = config.SectionWarnBytes
@@ -96,7 +97,7 @@ func (a *Activities) Gate(_ context.Context, in GateInput) (GateResult, error) {
 	if err != nil {
 		return GateResult{}, err
 	}
-	res := GateResult{Prev: st.Watermarks, Next: map[string]time.Time{}}
+	res := GateResult{Prev: st.Watermarks, Next: map[string]time.Time{}, LastRun: st.LastRun}
 	for k, v := range st.Watermarks {
 		res.Next[k] = v
 	}
@@ -723,6 +724,39 @@ func (a *Activities) LLMStep(ctx context.Context, in LLMStepInput) (LLMStepResul
 		return LLMStepResult{}, err
 	}
 	return withEdits(LLMStepResult{Status: "ok", CostUSD: res.CostUSD, Called: true}, res), nil
+}
+
+type ProbeResult struct {
+	Probed  bool    `json:"probed,omitempty"`
+	CostUSD float64 `json:"cost_usd,omitempty"`
+	Reason  string  `json:"reason,omitempty"` // why the route did not answer; "" when it did
+}
+
+// ProbeModel asks the model route for one word before the dream's first model step, so a route that refuses, rejects
+// its key or never answers costs the run one bounded wait instead of every step's limit twice. The key holds the run
+// id: a probe is never answered from the ledger.
+func (a *Activities) ProbeModel(ctx context.Context, runID string) (ProbeResult, error) {
+	p, ok := a.LLM.(llm.Prober)
+	if !ok {
+		return ProbeResult{}, nil
+	}
+	key := llm.Key("dream", "probe", config.ModelBulk, "", runID)
+	if err := a.Ledger.Begin(key, "dream", "probe", config.ModelBulk, time.Now()); err != nil {
+		return ProbeResult{}, err
+	}
+	res, err := p.Probe(ctx)
+	status := "done"
+	if err != nil {
+		status = "failed"
+	}
+	if ferr := a.Ledger.Finish(key, res, status, time.Now()); ferr != nil {
+		return ProbeResult{}, ferr
+	}
+	out := ProbeResult{Probed: true, CostUSD: res.CostUSD}
+	if err != nil {
+		out.Reason = "the model route did not answer a probe: " + err.Error()
+	}
+	return out, nil
 }
 
 // buildInput reads the material now, so the key hashes the content actually sent; paths are brain-relative so the

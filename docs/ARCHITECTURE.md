@@ -213,14 +213,14 @@ parts, and the model can only propose edits; code checks and applies them.
  hourly Temporal Schedule brain-dream-hourly
    └─ gate: new material? (sessions/, memory/ captures, inbox/, changed docs under work/)      no ─► skip
             (docs = .md files the index reads: never below artifacts/, node_modules/, cache*/, dot-folders)
-            ≥ 12 h since the last dream OR ≥ 30 new sessions?                                  no ─► wait
+            ≥ 12 h since the last dream that reached the model OR ≥ 30 new sessions?           no ─► wait
             lock free (.brain/dream.lock, stale after 3 h)?                                     no ─► wait
    └─ run:
-      snapshot ─► reconcile ─► capture ─► carried ─► learn ─► demote ─► file ─► curate.link ─► curate.hubs
-      git + tar   sync copies,  missed      earlier    Opus    ranking   Haiku   Opus           Opus
-                  archives its  session     dreams'
-                  half-copies   notes       held edits
-                  arrivals                  land first
+      snapshot ─► reconcile ─► capture ─► carried ─► probe ─► learn ─► demote ─► file ─► curate.link ─► curate.hubs
+      git + tar   sync copies,  missed      earlier    one word  Opus    ranking   Haiku   Opus           Opus
+                  archives its  session     dreams'    in 2 min;
+                  half-copies   notes       held edits no answer:
+                  arrivals                  land first no model step
         ─► curate.merge ─► curate.cards ─► summarise ─► held ─► render ─► check ─► verify ─► reindex ─► commit
            Opus            Haiku ×≤ 4      Haiku        lost     MEMORY.md  lint     Opus      brain      git + report
            duplicates,     stale CARDs     big docs     edits    hot.md     fails →  re-reads  index

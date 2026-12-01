@@ -14,6 +14,7 @@ import (
 
 	"saahil.local/brain/internal/config"
 	"saahil.local/brain/internal/delta"
+	"saahil.local/brain/internal/llm"
 )
 
 const (
@@ -106,6 +107,11 @@ var (
 		StartToCloseTimeout: 20 * time.Minute,
 		RetryPolicy:         &temporal.RetryPolicy{InitialInterval: 30 * time.Second, MaximumAttempts: 2},
 	}
+	// One attempt: a failed probe costs the dream its model steps only until the next hour's dream.
+	probeOptions = workflow.ActivityOptions{
+		StartToCloseTimeout: llm.ProbeWithin + time.Minute,
+		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},
+	}
 )
 
 // run is one DreamWorkflow execution's in-memory state; every field is rebuilt identically on replay.
@@ -120,6 +126,7 @@ type run struct {
 	landedLate []heldEdit // held edits the carried and held steps landed, this run's and carried ones
 	carryRead  bool       // the carried step read .brain/held-carry.json; landHeld must not read it again
 	stopLLM    string
+	modelDown  bool            // the probe got no answer: no step asks the model, and the gate's clock stays
 	consumed   map[string]bool // material areas whose step ran; only these watermarks advance
 }
 
@@ -168,6 +175,9 @@ func DreamWorkflow(ctx workflow.Context, in Input) (Report, error) {
 	if workflow.GetVersion(ctx, "carried-first", workflow.DefaultVersion, 1) == 1 {
 		r.landCarried()
 	}
+	if workflow.GetVersion(ctx, "probe-model", workflow.DefaultVersion, 1) == 1 {
+		r.probe()
+	}
 	// histories recorded before per-session learning replay the batched call
 	if workflow.GetVersion(ctx, "learn-per-session", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
 		r.llm(learnStep, r.gate.Sessions)
@@ -202,10 +212,32 @@ func DreamWorkflow(ctx workflow.Context, in Input) (Report, error) {
 // capStopped says whether an earlier refusal at a cap skips a step without asking it. Since cap-stop-per-step every
 // step asks: its activity checks the caps against its own smallest call, so a $2.50 step that did not fit no longer
 // cancels a cheaper one after it (verify's $1.00 batches, $0.50 summaries). The refusal stays in r.stopLLM, which
-// keeps learn's sessions for the next dream.
+// keeps learn's sessions for the next dream. A probe that got no answer stops every step.
 func (r *run) capStopped() bool {
-	return r.stopLLM != "" &&
+	return r.modelDown || r.stopLLM != "" &&
 		workflow.GetVersion(r.ctx, "cap-stop-per-step", workflow.DefaultVersion, 1) == workflow.DefaultVersion
+}
+
+// probe asks the model route for one word before the first model step. With no answer every model step is skipped
+// with the probe's reason, the material waits, and the next hour's dream tries again.
+func (r *run) probe() {
+	began := workflow.Now(r.ctx)
+	var out ProbeResult
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(r.ctx, probeOptions), a.ProbeModel,
+		r.rep.RunID).Get(r.ctx, &out); err != nil {
+		out = ProbeResult{Probed: true, Reason: "the model route did not answer a probe: " + err.Error()}
+	}
+	if !out.Probed {
+		return
+	}
+	r.rep.CostUSD += out.CostUSD
+	r.rep.LLMCalls++
+	rec := StepRecord{Name: "probe", Status: "ok", CostUSD: out.CostUSD, Called: true}
+	if out.Reason != "" {
+		r.modelDown, r.stopLLM = true, out.Reason
+		rec.Status, rec.Reason = "failed", out.Reason
+	}
+	r.record(rec, began)
 }
 
 func (r *run) llm(s llmStep, material []Material) {
@@ -564,6 +596,9 @@ func (r *run) commit(start time.Time) (Report, error) {
 	r.rep.Ended = workflow.Now(r.ctx).UTC()
 	r.record(StepRecord{Name: "commit", Status: "ok"}, began)
 	state := State{LastRunID: r.rep.RunID, LastRun: start, Watermarks: map[string]time.Time{}}
+	if r.modelDown {
+		state.LastRun = r.gate.LastRun
+	}
 	for area, prev := range r.gate.Prev {
 		state.Watermarks[area] = prev
 	}
