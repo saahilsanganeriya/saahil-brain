@@ -2,7 +2,8 @@
 # brain-care — start the daily brain maintenance agent on the devbox (systemd: brain-care.timer, 15:00 Pacific).
 # It is an Orca session in a fresh worktree of saahil-brain off main, driven by a /goal rendered from
 # templates/brain-care-goal.md; it checks both machines, fixes the brain's code, reports and stops itself.
-# A backstop stops it 2.5 h after the start whatever happens.
+# A backstop 2.5 h after the start stops it whatever happens, and tells the owner in one line when the run left no
+# REPORT.md: brain-care --backstop <name> <run folder>.
 # Paths come from ~/.config/brain/identity.json (brain_repo, laptop_home), spelled as on the laptop.
 set -euo pipefail
 identity=$HOME/.config/brain/identity.json
@@ -12,6 +13,35 @@ laptop_home=${laptop_home:-/Users/$(id -un)}
 repo=$(ident brain_repo || true)
 repo=${repo:-$laptop_home/Documents/saahil-brain}
 brain=$laptop_home/.local/bin/brain
+
+# backstop <name> <out>: stop the agent; when it left no report, keep its last screen and tell the owner one line.
+# Its record, BACKSTOP.txt, stays in the run folder either way.
+backstop() {
+  local name=$1 out=$2 run reported=no
+  run=$(basename "$out")
+  [ -f "$out/REPORT.md" ] && reported=yes
+  {
+    echo "backstop $(date -u +%FT%TZ): report $reported"
+    if [ "$reported" = no ]; then
+      "$brain" agents screen "$name" --lines 80 >"$out/backstop-screen.txt" 2>&1 || echo "no screen: $(tail -n 1 "$out/backstop-screen.txt")"
+    fi
+    if "$brain" agents stop "$name" 2>&1; then echo "agent stopped"; else echo "agent not stopped (it had ended, or the stop failed)"; fi
+  } >>"$out/BACKSTOP.txt"
+  if [ "$reported" = yes ]; then return 0; fi
+  local line="brain-care $run left no report within 2.5 h; its last screen: work/brain-care/runs/$run/backstop-screen.txt"
+  echo "$line" >&2
+  if ! command -v happier >/dev/null; then
+    echo "no notifier installed" >&2
+    return 0
+  fi
+  happier notify -t brain-care -p "$line"
+}
+
+if [ "${1:-}" = --backstop ]; then
+  backstop "${2:?usage: brain-care --backstop <name> <run folder>}" "${3:?usage: brain-care --backstop <name> <run folder>}"
+  exit 0
+fi
+
 runs=$laptop_home/brain/work/brain-care/runs
 day=$(TZ=America/Los_Angeles date +%Y-%m-%d)
 run=$day
@@ -20,11 +50,16 @@ name=brain-care-$run
 out=$runs/$run
 mkdir -p "$out"
 
+# the backstop first, so a launch that fails below is looked at too; it gets this PATH, because systemd's own has no
+# ~/.local/bin, where orca-ide and happier live
+self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+systemd-run --user --quiet --unit "brain-care-stop-$name" --on-active=2h30min --setenv=PATH="$PATH" \
+  "$self" --backstop "$name" "$out" || true
+
 git -C "$repo" pull --ff-only -q
 sed -e "s|{{NAME}}|$name|g" -e "s|{{DATE}}|$run|g" -e "s|{{RUN}}|$run|g" -e "s|{{BRAIN_REPO}}|$repo|g" \
   "$repo/templates/brain-care-goal.md" >"$out/GOAL.md"
 
 "$brain" agents new "$name" --repo "$repo" --base origin/main
 "$brain" agents goal "$name" "$out/GOAL.md"
-systemd-run --user --quiet --unit "brain-care-stop-$name" --on-active=2h30min "$brain" agents stop "$name" || true
-echo "started $name; goal $out/GOAL.md; backstop stop in 2.5 h"
+echo "started $name; goal $out/GOAL.md; the backstop in 2.5 h stops it and tells you when it left no report"

@@ -463,3 +463,15 @@ func TestNewAgentRegistersOrcasLaunchHandle(t *testing.T) {
 		t.Errorf("worktree create without an agent handle: err %v, want ErrNoAgentHandle", err)
 	}
 }
+
+// TestOrcaFailureSaysWhyWhenOrcaPrintsNothing catches "orca terminal list: " with no reason: the care backstop ran
+// under systemd's PATH, orca-ide was not found, and seven backstops failed in a row with an empty message.
+func TestOrcaFailureSaysWhyWhenOrcaPrintsNothing(t *testing.T) {
+	_, notFound := exec.LookPath("orca-ide-not-installed")
+	h := Host{Machine: config.Devbox, OrcaCLI: []string{"orca-ide-not-installed"},
+		Run: func(context.Context, string, ...string) ([]byte, error) { return nil, notFound }}
+	_, err := h.Orca(context.Background(), "terminal", "list")
+	if err == nil || !strings.Contains(err.Error(), "executable file not found") {
+		t.Fatalf("got %v, want the reason the command did not run", err)
+	}
+}

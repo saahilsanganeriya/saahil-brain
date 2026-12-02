@@ -310,3 +310,95 @@ func TestUnitFailedPushesOneLineAnHour(t *testing.T) {
 		t.Fatalf("without a notifier: exit %d, want 0 with the line on stderr:\n%s", code, out)
 	}
 }
+
+// careEnv is a devbox HOME whose identity points brain-care at a fake brain, happier, git and systemd-run that log
+// every call to log; out is a fresh run folder holding only its GOAL.md.
+func careEnv(t *testing.T) (env []string, log, out string) {
+	t.Helper()
+	home := t.TempDir()
+	log = filepath.Join(home, "calls.log")
+	fake := filepath.Join(home, "fakebin")
+	writeExec(t, filepath.Join(home, ".local", "bin", "brain"), `echo "brain $*" >>"$LOG"
+case "$*" in
+  "agents screen"*) echo "API Error: Connection refused" ;;
+  "agents stop"*) [ "$STOP" = fail ] && { echo "orca terminal list: " >&2; exit 1; } ;;
+  "agents new"*) [ "$NEW" = fail ] && exit 1 ;;
+esac
+exit 0`)
+	writeExec(t, filepath.Join(fake, "happier"), `echo "happier $*" >>"$LOG"`)
+	writeExec(t, filepath.Join(fake, "git"), `echo "git $*" >>"$LOG"`)
+	writeExec(t, filepath.Join(fake, "systemd-run"), `echo "systemd-run $*" >>"$LOG"`)
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, "templates"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "templates", "brain-care-goal.md"), []byte("GOAL {{NAME}}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".config", "brain"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	identity := `{"laptop_home": "` + home + `", "brain_repo": "` + repo + `"}`
+	if err := os.WriteFile(filepath.Join(home, ".config", "brain", "identity.json"), []byte(identity), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out = filepath.Join(home, "brain", "work", "brain-care", "runs", "2026-01-02")
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "GOAL.md"), []byte("GOAL\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return []string{"HOME=" + home, "PATH=" + fake + ":/usr/bin:/bin", "LOG=" + log}, log, out
+}
+
+// TestCareBackstopTellsTheOwnerWhenARunLeftNoReport catches a care run that ends with no report and nobody told:
+// ten runs left only GOAL.md (the agent lost the model and paused), each found one to four days later by the next
+// run, while the backstop's stop failed every day and its unit was the only trace.
+func TestCareBackstopTellsTheOwnerWhenARunLeftNoReport(t *testing.T) {
+	env, log, out := careEnv(t)
+	if got, code := run(t, append(env, "STOP=fail"), "./brain-care", "--backstop", "brain-care-2026-01-02", out); code != 0 {
+		t.Fatalf("a backstop whose stop failed exited %d (its unit fails, nobody reads it):\n%s", code, got)
+	}
+	pushes := strings.Count(calls(t, log), "happier notify")
+	want := "happier notify -t brain-care -p brain-care 2026-01-02 left no report within 2.5 h; its last screen: work/brain-care/runs/2026-01-02/backstop-screen.txt"
+	if pushes != 1 || !strings.Contains(calls(t, log), want) {
+		t.Fatalf("no-report run: %d pushes, want one %q:\n%s", pushes, want, calls(t, log))
+	}
+	screen, _ := os.ReadFile(filepath.Join(out, "backstop-screen.txt"))
+	record, _ := os.ReadFile(filepath.Join(out, "BACKSTOP.txt"))
+	if !strings.Contains(string(screen), "API Error") || !strings.Contains(string(record), "report no") {
+		t.Fatalf("the run's own record is missing: screen %q, BACKSTOP.txt %q", screen, record)
+	}
+
+	if err := os.WriteFile(filepath.Join(out, "REPORT.md"), []byte("# report\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(t, env, "./brain-care", "--backstop", "brain-care-2026-01-02", out)
+	if n := strings.Count(calls(t, log), "happier notify"); n != 1 {
+		t.Fatalf("a run with its report pushed too (%d pushes)", n)
+	}
+	if n := strings.Count(calls(t, log), "brain agents stop brain-care-2026-01-02"); n != 2 {
+		t.Fatalf("the backstop stopped the agent %d times in 2 runs", n)
+	}
+}
+
+// TestCareLauncherSchedulesABackstopThatReachesOrca catches the backstop started with systemd's own PATH, which has
+// no ~/.local/bin, so brain could not find orca-ide and every stop failed; and a launch that fails before the
+// backstop exists, which leaves its run folder with no one to look at it.
+func TestCareLauncherSchedulesABackstopThatReachesOrca(t *testing.T) {
+	env, log, _ := careEnv(t)
+	if got, code := run(t, append(env, "NEW=fail"), "./brain-care"); code == 0 {
+		t.Fatalf("a failed launch exited 0:\n%s", got)
+	}
+	var schedule string
+	for _, line := range strings.Split(calls(t, log), "\n") {
+		if strings.HasPrefix(line, "systemd-run ") {
+			schedule = line
+		}
+	}
+	path := strings.TrimPrefix(env[1], "PATH=")
+	if !strings.Contains(schedule, "--setenv=PATH="+path) || !strings.Contains(schedule, "/brain-care --backstop brain-care-") {
+		t.Fatalf("backstop %q: want --setenv=PATH=%s and brain-care --backstop", schedule, path)
+	}
+}

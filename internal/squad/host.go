@@ -91,7 +91,11 @@ func (h Host) Orca(ctx context.Context, args ...string) (json.RawMessage, error)
 		} `json:"error"`
 	}
 	if json.Unmarshal(out, &reply) != nil {
-		reply.OK, reply.Error.Message = false, lastChars(strings.TrimSpace(string(out)+stderrSuffix(runErr)), 300)
+		detail := strings.TrimSpace(string(out) + stderrSuffix(runErr))
+		if detail == "" && runErr != nil {
+			detail = runErr.Error() // a command that never ran (not on PATH) prints nothing
+		}
+		reply.OK, reply.Error.Message = false, lastChars(detail, 300)
 	}
 	if !reply.OK {
 		msg := fmt.Sprintf("orca %s: %s", strings.Join(args[:min(2, len(args))], " "), reply.Error.Message)

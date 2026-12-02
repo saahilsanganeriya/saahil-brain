@@ -146,7 +146,8 @@ improvement and keeps it only if the numbers say so, ships it to both machines, 
    └─ ~/.local/bin/brain-care
         ├─ brain agents new brain-care-<day> --repo <brain_repo> --base origin/main   (Orca worktree + Claude Code)
         ├─ brain agents goal brain-care-<day> ~/brain/work/brain-care/runs/<day>/GOAL.md
-        ├─ backstop: brain agents stop after 2.5 h
+        ├─ backstop (scheduled first): after 2.5 h, brain-care --backstop stops the agent; with no REPORT.md it
+        │    keeps the last screen (backstop-screen.txt) and sends one notification line; BACKSTOP.txt records it
         └─ on failure: brain-failed@brain-care.service → brain-unit-failed → one notification line
    the agent: HEALTH  doctor both · dream failures · services · sync
               IMPROVE metrics + evals → check yesterday's change (revert if it did not help)

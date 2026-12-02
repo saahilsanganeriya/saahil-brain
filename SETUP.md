@@ -337,12 +337,14 @@ says `present`, `unchanged` or `running`.
 **Run** (DEVBOX): `systemctl --user start brain-care.service`
 
 **Expect:** `journalctl --user -u brain-care.service -n 5 --no-pager` shows
-`started brain-care-<day>; goal …/runs/<day>/GOAL.md; backstop stop in 2.5 h`.
+`started brain-care-<day>; goal …/runs/<day>/GOAL.md; the backstop in 2.5 h stops it and tells you when it left no report`.
 
 **Check:** `brain agents list` shows `devbox:brain-care-<day>`. When it ends (≤ 2.5 h),
 `~/brain/work/brain-care/runs/<day>/REPORT.md` exists, holds the health output and the metrics table, and
 `brain agents list` no longer shows the agent. The care agent sends a notification at the end only when a
-notifier is installed on the devbox; without one it skips that step, and the report is the record.
+notifier is installed on the devbox; without one it skips that step, and the report is the record. If the run
+ends with no `REPORT.md`, the backstop 2.5 h after the start keeps the agent's last screen in
+`runs/<day>/backstop-screen.txt` and sends one notification line; `runs/<day>/BACKSTOP.txt` records what it did.
 
 ---
 

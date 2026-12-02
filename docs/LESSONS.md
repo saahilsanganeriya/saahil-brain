@@ -821,3 +821,23 @@ a new person showed steps that only ever happened by hand, and values that only 
   and each asked the model once, and the dream one hour later ran. A route that answers did so in 1.4 to 1.9 s.
 - **Rule.** Find out that a dependency is down once, with a short bound, before spending each step's long limit on
   it. A run that did no work must not hold off the next run.
+
+## 53. Care runs that died left no report, and nobody knew for days
+
+- **Symptom.** 10 of 56 daily care runs (2026-11-07, 11-08, 11-13 to 11-16, 11-27 to 11-30) left only `GOAL.md`.
+  In each case, the next run that wrote a report found the gap, 1 to 4 days later. The backstop unit
+  (`brain agents stop` 2.5 h after the start) failed in all 7 runs with a journal record (11-25 to 12-01), with the
+  message `orca terminal list: ` and nothing after it.
+- **Cause.** The backstop only stopped the agent. It did not look for the report. A run whose agent lost the model
+  stops with its goal paused. Such a run is not a failed unit, so `brain-failed@` did not see it. The backstop is a
+  transient unit with the default PATH of the systemd user manager. That PATH does not include `~/.local/bin`, so
+  brain did not find `orca-ide`. A command that does not start prints nothing, so the error had no reason.
+- **Fix.** The launcher schedules the backstop first, before the launch steps that can fail, and gives it the
+  launcher's PATH. `brain-care --backstop` stops the agent and writes `BACKSTOP.txt`. When `REPORT.md` is missing,
+  it also keeps the agent's last screen and sends one notification line. An orca call that does not start now
+  says why (`executable file not found`). A replay of the 56 runs: the owner is told on the day of 10 of 10
+  runs with no report (before: 0), and of 0 of the 46 runs with a report (each report was written 6 to 105 min
+  after the start).
+- **Rule.** A watchdog checks for the result of the job, not only for the job's end. A process that systemd starts
+  gets its PATH from the caller, not from the default.
+
