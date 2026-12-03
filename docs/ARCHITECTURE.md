@@ -249,7 +249,9 @@ older note, or the why of its `related` link to the newer note when the body has
 note with no room even for that link is first written shorter by the bodies stage, every fact kept; a note that
 already holds 5 `related` links takes the line alone, because the applier never drops a link, and a lesson that
 cannot hold the line waits), and
-queues a pair it cannot settle in `.brain/owner-questions.jsonl` for you. **curate.cards** refreshes up to 4 CARDs per dream whose box has
+queues a pair it cannot settle in `.brain/owner-questions.jsonl` for you. The find sees, on each note, the notes it
+is already settled against (narrowed, or an open owner question), and code drops a conflict on such a pair: an open
+question stays the owner's, and a narrowed pair can only be superseded. **curate.cards** refreshes up to 4 CARDs per dream whose box has
 work at least 1 h newer than the CARD.
 
 ## 8. Temporal

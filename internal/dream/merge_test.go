@@ -195,6 +195,96 @@ func TestCurateMergeMergesNarrowsAndAsks(t *testing.T) {
 	}
 }
 
+// TestMergeFindSeesWhichPairsAreSettled catches a find that cannot see what earlier merges settled: it named the same
+// narrowed and owner-queued pairs again in nearly every dream (one pair 106 times in 13 days), paying for edits that
+// code then drops. The next find must see each settled pair on both of its notes (a narrow in a link or in a body line
+// alone, an owner question still open), and nothing else as settled.
+func TestMergeFindSeesWhichPairsAreSettled(t *testing.T) {
+	acts, model := newMergeBrain(t)
+	write(t, filepath.Join(acts.Cfg.BrainRoot, "notes", "lesson-links-full.md"), "---\nid: lesson-links-full\n"+
+		"type: lesson\nstatus: current\nsummary: A rule narrowed in its body alone\nscope: global\nhubs: [ci-depot]\n"+
+		"evidence: [hubs/ci-depot.md]\nas_of: 2026-09-01\n---\nOld rule.\n\nNarrowed 2026-10-01 by decision-p: only for CI\n")
+	runDream(t, acts, Input{Force: true}, mergeT0)
+	write(t, filepath.Join(acts.Cfg.BrainRoot, "notes", "decision-later.md"), "---\nid: decision-later\ntype: decision\n"+
+		"status: current\nsummary: A later owner rule\nscope: global\nhubs: [ci-depot]\nevidence: [hubs/ci-depot.md]\n"+
+		"as_of: 2026-10-09\n---\nLater.\n")
+	write(t, filepath.Join(acts.Cfg.BrainRoot, "memory", "feedback-later.md"), "a later capture\n")
+	answered, _ := json.Marshal(OwnerQuestion{IDs: [2]string{"lesson-cap-a", "decision-new-tool"}, Answered: "narrow"})
+	f, err := os.OpenFile(ownerQuestionsPath(acts.Cfg.BrainRoot), os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Write(append(answered, '\n'))
+	f.Close()
+	runDream(t, acts, Input{Force: true}, mergeT0.Add(time.Hour))
+	if f, _ := model.counts(); f != 2 {
+		t.Fatalf("the second merge did not run: %d finds", f)
+	}
+	var in struct{ Notes []MergeEntry }
+	if err := json.Unmarshal([]byte(model.findInput), &in); err != nil {
+		t.Fatal(err)
+	}
+	settled := map[string][]string{}
+	for _, e := range in.Notes {
+		if len(e.Settled) > 0 {
+			settled[e.ID] = e.Settled
+		}
+	}
+	want := map[string][]string{
+		"lesson-rerun-on-depot": {"decision-flakes-only-rerun"}, "decision-flakes-only-rerun": {"lesson-rerun-on-depot"},
+		"decision-p": {"decision-q", "lesson-links-full"}, "decision-q": {"decision-p"},
+		"lesson-links-full": {"decision-p"},
+	}
+	if fmt.Sprint(settled) != fmt.Sprint(want) {
+		t.Fatalf("the find does not see the settled pairs:\n got %v\nwant %v", settled, want)
+	}
+}
+
+// TestASettledPairIsNotDecidedAgain catches a merge that judges a settled pair again: of 59 owner questions, 30 sat on
+// pairs a dream also narrowed, 20 narrowed while the question still waited (the dream answered the owner's question)
+// and 10 asked after the narrow (the owner asked about a settled pair). A later narrow or owner verdict on a settled
+// pair writes and asks nothing; a supersede of a narrowed pair still lands.
+func TestASettledPairIsNotDecidedAgain(t *testing.T) {
+	acts, _ := newMergeBrain(t)
+	brain := acts.Cfg.BrainRoot
+	write(t, filepath.Join(brain, "notes", "lesson-links-full.md"), "---\nid: lesson-links-full\ntype: lesson\n"+
+		"status: current\nsummary: A rule narrowed in its body alone\nscope: global\nhubs: [ci-depot]\n"+
+		"evidence: [hubs/ci-depot.md]\nas_of: 2026-09-01\n---\nOld rule.\n\nNarrowed 2026-10-01 by decision-p: only for CI\n")
+	runDream(t, acts, Input{Force: true}, mergeT0)
+	open, _ := json.Marshal(OwnerQuestion{IDs: [2]string{"decision-flakes-only-rerun", "lesson-cap-b"}, Question: "which?"})
+	f, err := os.OpenFile(ownerQuestionsPath(brain), os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Write(append(open, '\n'))
+	f.Close()
+	acts.LLM.(*llm.Fake).Respond = func(c llm.Call) llm.Result {
+		if !strings.HasPrefix(c.Skill, "# Skill: merge") {
+			return llm.Result{JSON: json.RawMessage(`{"edits":[]}`)}
+		}
+		return llm.Result{JSON: json.RawMessage(`{"duplicates": [], "stale": [], "conflicts": [
+  {"newer": "decision-p", "older": "lesson-links-full", "resolution": "owner", "why": "unclear"},
+  {"newer": "decision-flakes-only-rerun", "older": "lesson-cap-b", "resolution": "narrow", "why": "flakes only"},
+  {"newer": "decision-flakes-only-rerun", "older": "lesson-rerun-on-depot", "resolution": "supersede", "why": "replaced"}]}`)}
+	}
+	write(t, filepath.Join(brain, "notes", "decision-later.md"), "---\nid: decision-later\ntype: decision\n"+
+		"status: current\nsummary: A later owner rule\nscope: global\nhubs: [ci-depot]\nevidence: [hubs/ci-depot.md]\n"+
+		"as_of: 2026-10-09\n---\nLater.\n")
+	write(t, filepath.Join(brain, "memory", "feedback-later.md"), "a later capture\n")
+	runDream(t, acts, Input{Force: true}, mergeT0.Add(time.Hour))
+
+	if n := readNote(t, acts, "lesson-cap-b"); narrowed(n, "decision-flakes-only-rerun") {
+		t.Fatalf("the dream answered an open owner question by a narrow: %+v", n)
+	}
+	queued, _ := os.ReadFile(ownerQuestionsPath(brain))
+	if strings.Contains(string(queued), "lesson-links-full") {
+		t.Fatalf("the owner was asked about a pair already narrowed:\n%s", queued)
+	}
+	if n := readNote(t, acts, "lesson-rerun-on-depot"); n.Status != "superseded" {
+		t.Fatalf("a supersede of a narrowed pair did not land: %+v", n)
+	}
+}
+
 // TestNarrowOfAFullLessonGoesInItsLink catches a narrow that can never land: most lesson bodies sit near their
 // 300-char cap, so the appended "Narrowed …" line was refused every dream (twelve dreams for one pair) and the older
 // rule stayed live as written. A line the body cannot hold goes in the related link's why, and is not written twice.
@@ -424,7 +514,7 @@ func TestDuplicateGroupKeepsANoteThatHoldsIt(t *testing.T) {
 	}
 	plan := settlePlan(MergePlan{Duplicates: []DuplicateGroup{
 		{Keep: "lesson-short-new", Supersede: []string{"anti-pattern-long-old"}},
-		{Keep: "lesson-brief-new", Supersede: []string{"anti-pattern-brief-old"}}}}, notes)
+		{Keep: "lesson-brief-new", Supersede: []string{"anti-pattern-brief-old"}}}}, notes, nil)
 	if len(plan.Duplicates) != 2 {
 		t.Fatalf("groups: %+v", plan.Duplicates)
 	}

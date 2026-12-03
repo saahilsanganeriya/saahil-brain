@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -36,11 +37,12 @@ const (
 
 // MergeEntry is one current global note as the find stage sees it.
 type MergeEntry struct {
-	ID      string `json:"id"`
-	Type    string `json:"type"`
-	AsOf    string `json:"as_of"`
-	Project string `json:"project"` // the repo its source memory came from; "" when it is not a project memory
-	Summary string `json:"summary"`
+	ID      string   `json:"id"`
+	Type    string   `json:"type"`
+	AsOf    string   `json:"as_of"`
+	Project string   `json:"project"` // the repo its source memory came from; "" when it is not a project memory
+	Summary string   `json:"summary"`
+	Settled []string `json:"settled,omitempty"` // notes an earlier merge already settled this one against
 }
 
 type DuplicateGroup struct {
@@ -109,10 +111,63 @@ func globalCatalog(root string) ([]MergeEntry, map[string]delta.Note, error) {
 		if err != nil || n.Status != "current" || n.Scope != "global" {
 			continue
 		}
-		entries = append(entries, MergeEntry{n.ID, n.Type, n.AsOf, sourceProject(n.Sources), n.Summary})
+		entries = append(entries, MergeEntry{ID: n.ID, Type: n.Type, AsOf: n.AsOf, Project: sourceProject(n.Sources),
+			Summary: n.Summary})
 		notes[n.ID] = n
 	}
+	settled, err := settledPairs(root, notes)
+	if err != nil {
+		return nil, nil, err
+	}
+	with := map[string][]string{}
+	for k := range settled {
+		x, y, _ := strings.Cut(k, " ")
+		with[x], with[y] = append(with[x], y), append(with[y], x)
+	}
+	for i := range entries {
+		entries[i].Settled = with[entries[i].ID]
+		sort.Strings(entries[i].Settled)
+	}
 	return entries, notes, nil
+}
+
+var narrowerRef = regexp.MustCompile(`Narrowed \d{4}-\d{2}-\d{2} by ([a-z0-9][a-z0-9-]*):`)
+
+const (
+	settledNarrowed = "narrowed" // a narrow is already written into the older note
+	settledAsked    = "asked"    // an owner question on the pair still waits; it wins over a narrow
+)
+
+// settledPairs maps the pairKey of each pair of current global notes that an earlier merge settled to how.
+func settledPairs(root string, notes map[string]delta.Note) (map[string]string, error) {
+	out := map[string]string{}
+	add := func(x, y, how string) {
+		_, okX := notes[x]
+		_, okY := notes[y]
+		if okX && okY && x != y && out[pairKey(x, y)] != settledAsked {
+			out[pairKey(x, y)] = how
+		}
+	}
+	for id, n := range notes {
+		for _, m := range narrowerRef.FindAllStringSubmatch(n.Body, -1) {
+			add(id, m[1], settledNarrowed)
+		}
+		for _, r := range n.Related {
+			if narrowed(n, r.ID) {
+				add(id, r.ID, settledNarrowed)
+			}
+		}
+	}
+	qs, err := readOwnerQuestions(root)
+	if err != nil {
+		return nil, err
+	}
+	for _, q := range qs {
+		if q.Answered == "" {
+			add(q.IDs[0], q.IDs[1], settledAsked)
+		}
+	}
+	return out, nil
 }
 
 // sourceProject names the repo of a memory filed from .import/<machine>/<project slug>/: the slug is the repo's path
@@ -364,7 +419,11 @@ func (a *Activities) MergeStep(ctx context.Context, in MergeStepInput) (MergeSte
 	if err != nil || step.Status != "ok" {
 		return out, err
 	}
-	out.Plan = settlePlan(plan, notes)
+	settled, err := settledPairs(a.Cfg.BrainRoot, notes)
+	if err != nil {
+		return out, err
+	}
+	out.Plan = settlePlan(plan, notes, settled)
 
 	// one call per group: a failed or over-budget answer costs only its group, and each group's answer is cached
 	// on its own notes, so a change elsewhere does not pay for it again
@@ -475,8 +534,9 @@ func (a *Activities) mergeCall(ctx context.Context, in MergeStepInput, skill, st
 // settlePlan keeps what the applier and the owner's rules allow: ids that are current global notes, each in one group
 // at most; of a group, the newest note that can hold its longest body kept; a supersede or narrow only when the newer note is dated after the older (equal or
 // missing dates go to the owner); a stale note replaced only by one dated no earlier. A note this plan supersedes takes
-// no further part; a group's kept note stays current, so it may still be narrowed or asked about.
-func settlePlan(p MergePlan, notes map[string]delta.Note) MergePlan {
+// no further part; a group's kept note stays current, so it may still be narrowed or asked about. A conflict on a
+// settled pair is dropped: an open owner question is the owner's to answer, and a narrowed pair only supersedes.
+func settlePlan(p MergePlan, notes map[string]delta.Note, settled map[string]string) MergePlan {
 	var out MergePlan
 	grouped, gone := map[string]bool{}, map[string]bool{}
 	known := func(id string) bool { _, ok := notes[id]; return ok }
@@ -517,6 +577,9 @@ func settlePlan(p MergePlan, notes map[string]delta.Note) MergePlan {
 			}
 		case "owner":
 		default:
+			continue
+		}
+		if how := settled[k]; how == settledAsked || how == settledNarrowed && c.Resolution != "supersede" {
 			continue
 		}
 		asked[k] = true

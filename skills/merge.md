@@ -12,12 +12,14 @@ append, so write its body shorter with every fact. Code applies your answer; not
 ## Input
 
 Stage find — every CURRENT global note: id, type, `as_of` (when it was true), `project` (the repo its source memory
-came from; empty = not a project memory) and a one-line summary:
+came from; empty = not a project memory), a one-line summary and, when an earlier merge already settled it against
+other notes, `settled` (their ids: one was narrowed by the other, or the pair waits for the owner):
 
 ```json
 {"step": "curate.merge", "stage": "find",
  "notes": [{"id": "lesson-stamp-log-entries-from-date-u", "type": "lesson", "as_of": "2026-09-23",
-            "project": "work-repo", "summary": "Stamp every decision-log entry from date -u …"}]}
+            "project": "work-repo", "summary": "Stamp every decision-log entry from date -u …",
+            "settled": ["decision-log-times-in-pacific"]}]}
 ```
 
 Stage bodies — one group to merge (one call per group), with the whole text of every note in it and the cap the kept
@@ -56,7 +58,9 @@ Stage bodies:
    the older; `narrow` when the older is still right inside its own project or situation (say which in `why`, in a
    few words: the code writes "Narrowed <date> by <newer>: <why>" into the older note, or into its link to the newer
    note when the body is full); `owner` when the dates are equal or missing, or you cannot tell which situation each
-   covers. Code sends a supersede or narrow between equal or missing dates to the owner anyway.
+   covers. Code sends a supersede or narrow between equal or missing dates to the owner anyway. A pair whose notes
+   list each other in `settled` is already handled: do not weigh it or return it again, unless the newer note now
+   fully replaces the older (`supersede`).
 4. **stale**: notes that name a tool, path or practice that another note in the input shows replaced (one note says X
    was replaced by Y). Only when that other note proves it; `replaced_by` is that note.
 5. **bodies**: hold every distinct fact of the whole group — dates, incident names, numbers, commands, the mechanism,

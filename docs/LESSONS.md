@@ -841,3 +841,23 @@ a new person showed steps that only ever happened by hand, and values that only 
 - **Rule.** A watchdog checks for the result of the job, not only for the job's end. A process that systemd starts
   gets its PATH from the caller, not from the default.
 
+
+## 54. The merge judged its settled pairs again each dream, and answered the owner's open questions
+
+- **Symptom.** The merge find named the same conflict pairs in almost every dream: from 2026-11-20 to 12-03, 70 of
+  114 distinct pairs came back 3 times or more, and one pair 106 times; on 12-03, 21 to 22 of each run's 22 to 23
+  conflicts were pairs an earlier merge had settled. Of 59 owner questions, 30 sat on pairs that a dream had also
+  narrowed: 20 narrowed while the question still waited (19 of them unanswered), and 10 asked after the narrow.
+- **Cause.** The find saw only id, type, as_of, project and summary of each note. It could not see that a pair was
+  already narrowed or waited for the owner, so it judged the pair again, and its verdict changed between runs
+  (narrow, then owner, then narrow). Code dropped a narrow already written, but it applied a narrow on a pair that
+  waited for the owner, and it queued a question on a pair that was already narrowed.
+- **Fix.** Each note in the find's input lists the notes it is settled against (`settled`, on both notes of the
+  pair): a narrowing line or link, or an owner question with no answer. The skill does not weigh those pairs again.
+  Code drops a conflict on a settled pair: on an open question always, on a narrowed pair unless it supersedes. A
+  replay of the 43 recorded merges from 11-24 to 12-03 through both codes: 4 narrows that answered an open question
+  and 4 questions on narrowed pairs before, 0 and 0 after; conflicts in the plans 900 before, 28 after. On the
+  12-03 17Z catalog with the real model: settled re-reports 25 of 26 before, 0 of 1 after; output tokens 56,941
+  before, 46,856 after; the same duplicate group and new conflict named.
+- **Rule.** A step that judges the same items every run sees what earlier runs settled, and code keeps a settled
+  verdict; a model that judges again gives a different verdict some of the time.
