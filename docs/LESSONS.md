@@ -861,3 +861,23 @@ a new person showed steps that only ever happened by hand, and values that only 
   before, 46,856 after; the same duplicate group and new conflict named.
 - **Rule.** A step that judges the same items every run sees what earlier runs settled, and code keeps a settled
   verdict; a model that judges again gives a different verdict some of the time.
+
+## 55. Agents grew STATE.md past its cap from Bash, which the write guard never saw
+
+- **Symptom.** 7 STATE.md files were over the 8 KB cap on 2026-12-04, 2 of them new that day; the largest was 1.7 MB.
+  From 2026-11-20 to 12-04 the transcripts hold 184 Bash commands that write a STATE.md and 85 Write or Edit calls:
+  agents keep a log in STATE.md with `printf -- "- %s …" >> STATE.md`.
+- **Cause.** The guard judged Write, Edit, MultiEdit and NotebookEdit only. A shell write (`>`, `>>`, `tee`,
+  `sed -i`) reached the file with no check, so the anti-ledger rule held only for the tool that agents use least.
+- **Fix.** The mod sends a Bash command that names a baseline (STATE.md, CARD.md, MEMORY.md, hot.md, notes/, hubs/)
+  to `brain guard` before it runs and after. `internal/shell` reads the command for the files it writes (redirects,
+  `tee`, `sed -i`, `perl -i`, `cp`/`mv` onto). Before: an append to a baseline already over its cap is refused, as
+  an append can only grow it; an overwrite is allowed, as it may be the fix. After: each file it wrote is judged as
+  a Write would be, and the model is told. A replay of the recorded commands on a shadow brain: writes judged 0 of
+  123 before, 121 after (DEV); 0 of 22 before, 22 after (TEST); appends to an over-cap STATE.md refused 0 before,
+  106 of 106 (DEV) and 21 of 21 (TEST) after; appends under the cap refused 0 of 9; commands that only read a
+  STATE.md given a verdict 0 of 325 (DEV; a 326th, called a read by the replay's label, is a `perl -0pi` write)
+  and 0 of 21 (TEST).
+- **Rule.** A guard on one tool guards one door: list every way an agent writes the file (here the shell), and
+  judge each of them, or the rule holds only where it is least needed. A write a parser cannot see (a python
+  script in a heredoc) still goes through; the lint at each dream reports it.

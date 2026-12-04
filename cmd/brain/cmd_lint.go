@@ -92,10 +92,14 @@ func isDir(p string) bool {
 	return err == nil && fi.IsDir()
 }
 
-// guardInput is the PreToolUse payload of Claude Code, Codex and the mod: the tool and its input.
+// guardInput is the PreToolUse payload of Claude Code, Codex and the mod: the tool and its input. The mod also sends
+// a Bash command's PostToolUse, to judge what it wrote.
 type guardInput struct {
-	ToolName  string `json:"tool_name"`
-	ToolInput struct {
+	HookEventName string `json:"hook_event_name"`
+	Cwd           string `json:"cwd"`
+	ToolName      string `json:"tool_name"`
+	ToolInput     struct {
+		Command      string  `json:"command"`
 		FilePath     string  `json:"file_path"`
 		NotebookPath string  `json:"notebook_path"`
 		Content      *string `json:"content"`
@@ -126,7 +130,8 @@ func cmdGuard(args []string) int {
 		if json.NewDecoder(io.LimitReader(os.Stdin, maxHookInput)).Decode(&in) != nil {
 			return printDecision(guard.Decision{Decision: guard.Allow}, false)
 		}
-		req = guard.Request{Tool: in.ToolName, Path: in.ToolInput.FilePath}
+		req = guard.Request{Tool: in.ToolName, Path: in.ToolInput.FilePath, Command: in.ToolInput.Command, Cwd: in.Cwd,
+			After: in.HookEventName == "PostToolUse"}
 		if req.Path == "" {
 			req.Path = in.ToolInput.NotebookPath
 		}

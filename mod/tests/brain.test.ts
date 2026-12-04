@@ -86,6 +86,25 @@ test('Write under ~/brain goes through brain guard: block denies, warn writes an
   expect(brainRuns(calls).filter(run => run === 'guard').length).toBe(2)
 })
 
+// Catches a Bash write to a baseline that skips the guard (agents log to STATE.md with `>>`), a refused command that
+// still runs, the after-verdict lost, or a brain process started for a command that names no baseline.
+test('Bash naming a brain baseline goes through brain guard before and after it runs', async ($, on) => {
+  const verdicts: Record<string, object> = { PreToolUse: { decision: 'block', reason: 'work/box/STATE.md: STATE.md is 9216 bytes (> 8192)' }, PostToolUse: { decision: 'allow' } }
+  const calls = stubBrain(on, (args, stdin) => (args[0] === 'guard' ? { exitCode: 0, stdout: JSON.stringify(verdicts[JSON.parse(stdin!).hook_event_name]) } : { exitCode: 0 }))
+  await $.session.start(START)
+  const run = (command: string) => $.tool.call({ tool: 'Bash', command } as never)
+  expect(await run('printf -- "- done\\n" >> ~/brain/work/box/STATE.md')).toEqual({ deny: 'brain guard: work/box/STATE.md: STATE.md is 9216 bytes (> 8192)' })
+  expect(brainRuns(calls).filter(run => run === 'guard').length).toBe(1)
+  verdicts.PreToolUse = { decision: 'allow' }
+  verdicts.PostToolUse = { decision: 'warn', reason: 'work/box/STATE.md: STATE.md is 9300 bytes (> 8192) (written from Bash)' }
+  expect(await run('sed -i s/a/b/ ~/brain/work/box/STATE.md')).toMatchObject({ result: 'done by the tool', context: ['brain guard: work/box/STATE.md: STATE.md is 9300 bytes (> 8192) (written from Bash)'] })
+  const sent = calls.filter(call => call.argv[1] === 'guard').map(call => JSON.parse(call.stdin!))
+  expect(sent.slice(-2)).toMatchObject([{ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'sed -i s/a/b/ ~/brain/work/box/STATE.md' } }, { hook_event_name: 'PostToolUse' }])
+  const runs = brainRuns(calls).length
+  expect(await run('go test ./... 2>&1 | tail -5')).toMatchObject({ result: 'done by the tool' })
+  expect(brainRuns(calls).length).toBe(runs)
+})
+
 // Catches a Read of a big brain doc without the hint to read one section.
 test('Read of a mapped brain doc appends the sections hint', async ($, on) => {
   stubBrain(on, args => (args[0] === 'sections' ? { exitCode: 0, stdout: JSON.stringify([{ heading: 'a' }, { heading: 'b' }, { heading: 'c' }]) } : { exitCode: 0 }))

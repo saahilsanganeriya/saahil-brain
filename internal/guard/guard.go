@@ -1,18 +1,21 @@
 // Package guard decides whether an agent's Write, Edit or Read of a brain file goes ahead (DESIGN §4.8): block
 // baselines past their caps and invalid notes, hubs, cards or MEMORY.md; warn on docs without the brain-ready
-// header; point a Read of a big doc at brain_sections. Used by the Claude Code mod and Codex/Cursor PreToolUse.
+// header; point a Read of a big doc at brain_sections; judge the brain files a Bash command writes. Used by the
+// Claude Code mod.
 package guard
 
 import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"saahil.local/brain/internal/config"
 	"saahil.local/brain/internal/graph"
 	"saahil.local/brain/internal/lint"
 	"saahil.local/brain/internal/parse"
+	"saahil.local/brain/internal/shell"
 )
 
 type Verdict string
@@ -29,11 +32,14 @@ type Edit struct {
 }
 
 type Request struct {
-	Tool       string // Write | Edit | MultiEdit | Read
+	Tool       string // Write | Edit | MultiEdit | Read | Bash
 	Path       string // absolute, either home spelling
 	Content    []byte // Write: the whole new file
 	HasContent bool
 	Edits      []Edit // Edit, MultiEdit: applied in order to the file as it is now
+	Command    string // Bash: the command line
+	Cwd        string // Bash: where it runs
+	After      bool   // Bash: the command has run (PostToolUse)
 }
 
 type Decision struct {
@@ -45,6 +51,9 @@ type Decision struct {
 // Decide fails open: anything it cannot read or apply is allowed, and the tool reports its own error.
 func Decide(root string, req Request) Decision {
 	l := lint.New(root)
+	if req.Tool == "Bash" {
+		return bash(l, root, req)
+	}
 	rel, ok := under(root, req.Path)
 	if !ok {
 		if req.Tool != "Read" {
@@ -103,6 +112,41 @@ func judge(l *lint.Linter, rel string, old []byte, existed bool, next []byte) De
 		return Decision{Decision: Block, Reason: join(blocks)}
 	case len(warns) > 0:
 		return Decision{Decision: Warn, Reason: join(warns)}
+	}
+	return Decision{Decision: Allow}
+}
+
+// bash judges the brain files a command writes, as far as shell.Walk sees them. Before it runs, an append to a
+// baseline already over its cap is refused: an append can only grow it, and an overwrite's content is unknown. After
+// it ran, each file it wrote is judged as it is now, and anything a Write would meet is told, since it has landed.
+func bash(l *lint.Linter, root string, req Request) Decision {
+	var blocks, warns []string
+	for _, c := range shell.Walk(req.Command, req.Cwd) {
+		for _, w := range c.Writes {
+			rel, ok := under(root, w.Path)
+			if !ok || lint.Kind(rel) == "" || (!req.After && !w.Append) {
+				continue
+			}
+			data, err := os.ReadFile(w.Path)
+			if err != nil {
+				continue
+			}
+			if req.After {
+				if d := judge(l, rel, nil, false, data); d.Decision != Allow {
+					warns = append(warns, d.Reason)
+				}
+				continue
+			}
+			if msg := lint.Cap(rel, data); msg != "" {
+				blocks = append(blocks, rel+": "+msg+" — appending only grows it")
+			}
+		}
+	}
+	switch {
+	case len(blocks) > 0:
+		return Decision{Decision: Block, Reason: join(slices.Compact(blocks))}
+	case len(warns) > 0:
+		return Decision{Decision: Warn, Reason: join(slices.Compact(warns)) + " (written from Bash)"}
 	}
 	return Decision{Decision: Allow}
 }

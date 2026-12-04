@@ -2,14 +2,13 @@ package hooks
 
 import (
 	"encoding/json"
-	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
 
 	"saahil.local/brain/internal/config"
+	"saahil.local/brain/internal/shell"
 )
 
 // Post runs PostToolUse: when a tool call reads (opened) or edits (followed) a node this session was pointed at,
@@ -165,53 +164,25 @@ func (u toolUse) hits(env Env, st state) []string {
 var shellReaders = map[string]bool{"cat": true, "head": true, "tail": true, "less": true, "more": true, "sed": true,
 	"grep": true, "egrep": true, "rg": true}
 
-var (
-	heredocRE = regexp.MustCompile(`<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?`)
-	assignRE  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-)
-
 // bashUse sees which files a command line reads (cat, sed without -i, head, tail, less, rg, grep) and whether it runs
-// the brain CLI. It follows `cd`, NAME=value and $NAME / ${NAME} / ~ in order, and skips heredoc bodies and
-// redirection targets: a reader's approximation of sh, not a shell.
+// the brain CLI.
 func bashUse(command, cwd string) toolUse {
 	var u toolUse
-	vars := map[string]string{"HOME": config.Home()}
-	for _, words := range shellCommands(dropHeredocs(command)) {
-		args := make([]string, 0, len(words))
-		for _, w := range words {
-			args = append(args, w.expand(vars))
-		}
-		if len(args) > 0 && args[0] == "export" {
-			args = args[1:]
-		}
-		// NAME=value alone sets a shell variable; before a command it is only that command's environment
-		if !slices.ContainsFunc(args, func(a string) bool { return !assignRE.MatchString(a) }) {
-			for _, a := range args {
-				name, value, _ := strings.Cut(a, "=")
-				vars[name] = value
-			}
-			continue
-		}
-		for assignRE.MatchString(args[0]) {
-			args = args[1:]
-		}
-		verb, args := path.Base(args[0]), args[1:]
+	for _, c := range shell.Walk(command, cwd) {
 		switch {
-		case verb == "cd" && len(args) > 0:
-			cwd = resolve(cwd, args[0])
-		case shellReaders[verb]:
-			if verb == "sed" && slices.ContainsFunc(args, inPlace) {
+		case shellReaders[c.Verb]:
+			if c.Verb == "sed" && slices.ContainsFunc(c.Args, shell.InPlace) {
 				continue
 			}
-			for _, a := range args {
+			for _, a := range c.Args {
 				if a != "" && !strings.HasPrefix(a, "-") {
-					u.files = append(u.files, resolve(cwd, a))
+					u.files = append(u.files, shell.Resolve(c.Cwd, a))
 				}
 			}
-		case verb == "brain" && len(args) > 0 && brainPulls[args[0]]:
-			u.pull = "brain_" + args[0]
-			if brainOpens[args[0]] {
-				for _, a := range args[1:] {
+		case c.Verb == "brain" && len(c.Args) > 0 && brainPulls[c.Args[0]]:
+			u.pull = "brain_" + c.Args[0]
+			if brainOpens[c.Args[0]] {
+				for _, a := range c.Args[1:] {
 					if !strings.HasPrefix(a, "-") {
 						u.refs = append(u.refs, a)
 						break
@@ -224,159 +195,4 @@ func bashUse(command, cwd string) toolUse {
 		u.field = "opened"
 	}
 	return u
-}
-
-// inPlace is sed's -i, alone, with a suffix (-i.bak), in a flag cluster (-Ei) or spelled out: an edit, not a read.
-func inPlace(arg string) bool {
-	return strings.HasPrefix(arg, "--in-place") || (len(arg) > 1 && arg[0] == '-' && arg[1] != '-' && strings.ContainsRune(arg, 'i'))
-}
-
-func resolve(cwd, p string) string {
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(cwd, p)
-	}
-	return config.Canonical(p)
-}
-
-// dropHeredocs removes the bodies of here-documents: a script fed to python is not a command line.
-func dropHeredocs(command string) string {
-	lines := strings.Split(command, "\n")
-	var out []string
-	for i := 0; i < len(lines); i++ {
-		out = append(out, lines[i])
-		for _, m := range heredocRE.FindAllStringSubmatch(lines[i], -1) {
-			for i+1 < len(lines) && strings.TrimSpace(lines[i+1]) != m[1] {
-				i++
-			}
-			i++ // the delimiter line
-		}
-	}
-	return strings.Join(out, "\n")
-}
-
-// word is one shell word as pieces; a single-quoted piece is never expanded.
-type word []piece
-
-type piece struct {
-	text    string
-	literal bool
-}
-
-var varRE = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
-
-func (w word) expand(vars map[string]string) string {
-	var b strings.Builder
-	for i, p := range w {
-		text := p.text
-		if !p.literal {
-			if i == 0 && (text == "~" || strings.HasPrefix(text, "~/")) {
-				text = vars["HOME"] + text[1:]
-			}
-			text = varRE.ReplaceAllStringFunc(text, func(m string) string {
-				name := strings.Trim(m, "${}")
-				if v, ok := vars[name]; ok {
-					return v
-				}
-				return m
-			})
-		}
-		b.WriteString(text)
-	}
-	return b.String()
-}
-
-// shellCommands splits a command line into simple commands of words: at | & ; ( ) ` and newlines, with quotes
-// removed, comments dropped and every redirection's target left out.
-func shellCommands(line string) [][]word {
-	var (
-		cmds        [][]word
-		cmd         []word
-		cur         word
-		buf         strings.Builder
-		inWord      bool
-		quote       rune // ' or " while inside one
-		skipNext    bool // the next word is a redirection target
-		literalPart bool
-	)
-	flushPiece := func() {
-		if buf.Len() > 0 || quote != 0 {
-			cur = append(cur, piece{text: buf.String(), literal: literalPart})
-		}
-		buf.Reset()
-	}
-	endWord := func() {
-		flushPiece()
-		if inWord {
-			if !skipNext {
-				cmd = append(cmd, cur)
-			}
-			skipNext = false
-		}
-		cur, inWord = nil, false
-	}
-	endCmd := func() {
-		endWord()
-		if len(cmd) > 0 {
-			cmds = append(cmds, cmd)
-		}
-		cmd, skipNext = nil, false
-	}
-	rs := []rune(line)
-	for i := 0; i < len(rs); i++ {
-		r := rs[i]
-		switch {
-		case quote == '\'':
-			if r == '\'' {
-				flushPiece()
-				quote, literalPart = 0, false
-			} else {
-				buf.WriteRune(r)
-			}
-		case quote == '"':
-			switch {
-			case r == '"':
-				flushPiece()
-				quote = 0
-			case r == '\\' && i+1 < len(rs):
-				i++
-				buf.WriteRune(rs[i])
-			default:
-				buf.WriteRune(r)
-			}
-		case r == '\'' || r == '"':
-			flushPiece()
-			quote, inWord, literalPart = r, true, r == '\''
-		case r == '\\' && i+1 < len(rs):
-			i++
-			if rs[i] != '\n' {
-				buf.WriteRune(rs[i])
-				inWord = true
-			}
-		case r == ' ' || r == '\t':
-			endWord()
-		case r == '#' && !inWord:
-			for i+1 < len(rs) && rs[i+1] != '\n' {
-				i++
-			}
-		case r == '>' || r == '<':
-			// 2>&1, >>, &>, <<<: whatever follows the operator is its target, not an argument
-			if digits := buf.String(); inWord && strings.Trim(digits, "0123456789") == "" {
-				buf.Reset()
-				cur, inWord = nil, false
-			} else {
-				endWord()
-			}
-			for i+1 < len(rs) && strings.ContainsRune("<>&|", rs[i+1]) {
-				i++
-			}
-			skipNext = true
-		case strings.ContainsRune("|&;()`\n", r):
-			endCmd()
-		default:
-			buf.WriteRune(r)
-			inWord = true
-		}
-	}
-	endCmd()
-	return cmds
 }

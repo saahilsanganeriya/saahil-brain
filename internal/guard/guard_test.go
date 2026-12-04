@@ -79,3 +79,46 @@ func TestOutsideBrainIsAllowed(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 }
+
+// Catches a baseline grown past its cap from Bash, which the Write guard never sees (agents log to STATE.md with
+// `printf … >> STATE.md`): an append to a STATE.md already over its cap is refused before it runs, through a shell
+// variable and `tee -a` too; after the command, a file it wrote that is over its cap is reported; a command that
+// only reads the file, an append under the cap, and an overwrite (it may be the fix) get no verdict before.
+func TestBashWriteToABaselineIsJudged(t *testing.T) {
+	root := brain(t)
+	over := filepath.Join(root, "work", "box", "STATE.md")
+	small := filepath.Join(root, "work", "small", "STATE.md")
+	for p, body := range map[string]string{over: strings.Repeat("x", 9*1024), small: "# State\n\nsmall\n"} {
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(body), 0o644)
+	}
+	bash := func(command string, after bool) Decision {
+		return Decide(root, Request{Tool: "Bash", Command: command, Cwd: root, After: after})
+	}
+	for _, command := range []string{
+		`printf -- "- %s done\n" "$(date -u +%FT%TZ)" >> ` + over,
+		`B=` + filepath.Dir(over) + `; echo done | tee -a "$B/STATE.md" >/dev/null`,
+		`cd work/box && echo done >> STATE.md`,
+	} {
+		if d := bash(command, false); d.Decision != Block || !strings.Contains(d.Reason, "work/box/STATE.md") {
+			t.Errorf("append to an over-cap STATE.md not refused: %q: %+v", command, d)
+		}
+	}
+	for _, command := range []string{
+		`printf -- "- done\n" >> ` + small,
+		`cat ` + over + `; wc -c ` + over + ` 2>&1; grep -c x ` + over + ` > /tmp/n`,
+		"cat > " + over + " <<'EOF'\n# State\n\nwhere things stand\nEOF",
+	} {
+		if d := bash(command, false); d.Decision != Allow {
+			t.Errorf("before %q: %+v", command, d)
+		}
+	}
+	if d := bash(`sed -i 's/x/y/' `+over, true); d.Decision != Warn || !strings.Contains(d.Reason, "STATE.md is 9216 bytes") {
+		t.Errorf("a Bash write that left STATE.md over its cap was not reported: %+v", d)
+	}
+	for _, command := range []string{`cat ` + over + ` | head -3`, `echo x > ` + small} {
+		if d := bash(command, true); d.Decision != Allow {
+			t.Errorf("after %q: %+v", command, d)
+		}
+	}
+}

@@ -160,7 +160,7 @@ and to record what each session did. Every hook fails open: on any error it prin
 | after a tool call | `PostToolUse` → `brain hook post` (counts opened / followed pointers) | `PostToolUse` | — | — |
 | session end | `SessionEnd` → `brain hook end` (writes the session note in the background) | — | — | — |
 | after compaction | `PostCompact` → `brain hook compact` | — | — | — |
-| write guard | `tool.call` on Write / Edit / Read under `~/brain` → `brain guard` | lint at dream | lint at dream | lint at dream |
+| write guard | `tool.call` on Write / Edit / Read under `~/brain`, and on a Bash command that names a baseline, → `brain guard` | lint at dream | lint at dream | lint at dream |
 | mesh inbox | `PostToolUse`, `UserPromptSubmit`, `Stop` → `brain hook inbox` (in `settings.json`) | `PostToolUse`, `Stop` | `stop` | — |
 | pull tools (L2) | in-process tools `mcp__saahil-brain__brain_*` | `brain mcp` (stdio) | `brain mcp` | CLI / MCP |
 
@@ -198,6 +198,8 @@ layer, because one bad baseline costs every session.
 |---|---|
 | a new spec, plan or report under `work/` without the 4-field header, or a section > 20 KB | warn |
 | `STATE.md` over 8 KB, ledger-style growth, an invalid `CARD.md`, `MEMORY.md`, hub or note | block |
+| a Bash command that appends (`>>`, `tee -a`) to a baseline already over its cap | block |
+| a file that a Bash command wrote (`>`, `>>`, `tee`, `sed -i`, `perl -i`, `cp`/`mv` onto), where a Write would get a block or a warning | warn, after the command |
 | a Read of a doc over 50 KB | allowed; the result gets "N sections — use brain_sections" appended |
 
 The brain-ready header for big docs: `type`, `status`, `summary`, `hubs`; H2 sections of ≤ ~20 KB; links to results
