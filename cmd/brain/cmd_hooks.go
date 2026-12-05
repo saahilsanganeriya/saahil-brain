@@ -20,8 +20,7 @@ import (
 func init() {
 	register("hook start", "SessionStart/SubagentStart hook: the start digest (shadow: logged, not injected)", hookRunner(300*time.Millisecond, hooks.Start))
 	register("hook prompt", "UserPromptSubmit hook: ≤ 3 pointers or nothing (shadow: logged, not injected)", hookRunner(300*time.Millisecond, hooks.Prompt))
-	register("hook post", "PostToolUse hook: count opened/followed for pointers this session was shown, and brain pulls", hookRunner(100*time.Millisecond,
-		func(env hooks.Env, in hooks.Input) ([]byte, error) { return nil, hooks.Post(env, in) }))
+	register("hook post", "PostToolUse hook: count opened/followed for pointers this session was shown, and brain pulls; judge the brain files a Bash command wrote", hookRunner(100*time.Millisecond, hooks.Post))
 	register("hook bench", "time the prompt hook on questions from the QA eval set, nothing logged: [--n 40]", cmdHookBench)
 	register("_hook-names", "rebuild the prompt hook's name dictionary (started in the background)", cmdHookNames)
 }

@@ -8,14 +8,45 @@ import (
 	"strings"
 
 	"saahil.local/brain/internal/config"
+	"saahil.local/brain/internal/guard"
 	"saahil.local/brain/internal/shell"
 )
 
-// Post runs PostToolUse: when a tool call reads (opened) or edits (followed) a node this session was pointed at,
-// count it once per session; when it pulls from the brain (search, show, sections, neighbors), mark the session once.
-// Live bumps node_stats; both modes log a lookups row, which the dream's learn step and the doctor read. It reads one
-// small state file and touches the index only on a hit.
-func Post(env Env, in Input) error {
+// Post runs PostToolUse: it counts the usage funnel, then tells the model when a Bash command left a brain baseline or
+// note that a Write would be refused or warned for. The binary answers every call, so a session that started before
+// an install gets the current guard; the Claude Code mod loads its own hooks once, at a session's start.
+func Post(env Env, in Input) ([]byte, error) {
+	err := count(env, in)
+	if out := guardBash(env, in); out != nil {
+		return out, nil // a funnel error must not cost the model the verdict
+	}
+	return nil, err
+}
+
+// guardBash judges what a Bash command wrote, after it ran, and logs a guard row for each verdict it gives.
+func guardBash(env Env, in Input) []byte {
+	var ti struct {
+		Command string `json:"command"`
+	}
+	if in.ToolName != "Bash" || json.Unmarshal(in.ToolInput, &ti) != nil || ti.Command == "" {
+		return nil
+	}
+	d := guard.Decide(env.Root, guard.Request{Tool: "Bash", Command: ti.Command, Cwd: in.cwd(), After: true})
+	if d.Decision != guard.Warn {
+		return nil
+	}
+	if ix, err := env.openIndex(); err == nil && ix != nil {
+		_ = logLookup(ix.DB(), env.Now(), in.session(), "guard", []string{"warn"}, nonNil(d.Files), false, 0, "")
+		ix.Close()
+	}
+	return Output("PostToolUse", "brain guard: "+d.Reason)
+}
+
+// count: when a tool call reads (opened) or edits (followed) a node this session was pointed at, count it once per
+// session; when it pulls from the brain (search, show, sections, neighbors), mark the session once. Live bumps
+// node_stats; both modes log a lookups row, which the dream's learn step and the doctor read. It reads one small state
+// file and touches the index only on a hit.
+func count(env Env, in Input) error {
 	use := classify(in)
 	if use.field == "" && use.pull == "" {
 		return nil

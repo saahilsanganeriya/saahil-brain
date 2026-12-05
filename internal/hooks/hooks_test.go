@@ -437,7 +437,7 @@ func TestPostCountsOncePerSession(t *testing.T) {
 	notePath := filepath.Join(f.env.Root, "notes", "finding-ocr-recall.md")
 	post := func(tool, path string) {
 		in, _ := json.Marshal(map[string]string{"file_path": path})
-		if err := Post(f.env, Input{SessionID: "s1", ToolName: tool, ToolInput: in}); err != nil {
+		if _, err := Post(f.env, Input{SessionID: "s1", ToolName: tool, ToolInput: in}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -464,7 +464,7 @@ func TestPostLogsEveryBrainPullWithItsChannel(t *testing.T) {
 		{"mcp__saahil-brain__brain_search", `{"query":"census"}`},
 		{"Bash", `{"command":"brain show finding-ocr-recall"}`},
 	} {
-		if err := Post(f.env, Input{SessionID: "s1", ToolName: c.tool, ToolInput: json.RawMessage(c.input)}); err != nil {
+		if _, err := Post(f.env, Input{SessionID: "s1", ToolName: c.tool, ToolInput: json.RawMessage(c.input)}); err != nil {
 			t.Fatal(err)
 		}
 	}

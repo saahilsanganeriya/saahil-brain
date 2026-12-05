@@ -43,9 +43,10 @@ type Request struct {
 }
 
 type Decision struct {
-	Decision Verdict `json:"decision"`
-	Reason   string  `json:"reason"`
-	Append   string  `json:"append,omitempty"`
+	Decision Verdict  `json:"decision"`
+	Reason   string   `json:"reason"`
+	Append   string   `json:"append,omitempty"`
+	Files    []string `json:"files,omitempty"` // Bash: the brain files the verdict names, relative to the brain
 }
 
 // Decide fails open: anything it cannot read or apply is allowed, and the tool reports its own error.
@@ -116,37 +117,48 @@ func judge(l *lint.Linter, rel string, old []byte, existed bool, next []byte) De
 	return Decision{Decision: Allow}
 }
 
-// bash judges the brain files a command writes, as far as shell.Walk sees them. Before it runs, an append to a
-// baseline already over its cap is refused: an append can only grow it, and an overwrite's content is unknown. After
-// it ran, each file it wrote is judged as it is now, and anything a Write would meet is told, since it has landed.
+// bash judges the baselines and notes a command writes, as far as shell.Walk sees them (a doc's header is judged when
+// it is written with Write). Before it runs, an append to a baseline already over its cap is refused: an append can
+// only grow it, and an overwrite's content is unknown. After it ran, each file it wrote is judged as it is now, and
+// anything a Write would meet is told, since it has landed. A file over its cap gets the cap verdict alone: the full
+// lint grows with the file (275 ms at 1.7 MB, past the post hook's budget) and runs when it is rewritten short.
 func bash(l *lint.Linter, root string, req Request) Decision {
-	var blocks, warns []string
+	var blocks, warns, files []string
 	for _, c := range shell.Walk(req.Command, req.Cwd) {
 		for _, w := range c.Writes {
 			rel, ok := under(root, w.Path)
-			if !ok || lint.Kind(rel) == "" || (!req.After && !w.Append) {
+			if kind := lint.Kind(rel); !ok || kind == "" || kind == "doc" || (!req.After && !w.Append) {
 				continue
 			}
 			data, err := os.ReadFile(w.Path)
 			if err != nil {
 				continue
 			}
-			if req.After {
-				if d := judge(l, rel, nil, false, data); d.Decision != Allow {
-					warns = append(warns, d.Reason)
+			msg := lint.Cap(rel, data)
+			switch {
+			case !req.After && msg != "":
+				blocks = append(blocks, rel+": "+msg+" — appending only grows it")
+			case req.After && msg != "":
+				warns = append(warns, rel+": "+msg)
+			case req.After:
+				d := judge(l, rel, nil, false, data)
+				if d.Decision == Allow {
+					continue
 				}
+				warns = append(warns, d.Reason)
+			default:
 				continue
 			}
-			if msg := lint.Cap(rel, data); msg != "" {
-				blocks = append(blocks, rel+": "+msg+" — appending only grows it")
-			}
+			files = append(files, rel)
 		}
 	}
+	slices.Sort(files)
+	files = slices.Compact(files)
 	switch {
 	case len(blocks) > 0:
-		return Decision{Decision: Block, Reason: join(slices.Compact(blocks))}
+		return Decision{Decision: Block, Reason: join(slices.Compact(blocks)), Files: files}
 	case len(warns) > 0:
-		return Decision{Decision: Warn, Reason: join(slices.Compact(warns)) + " (written from Bash)"}
+		return Decision{Decision: Warn, Reason: join(slices.Compact(warns)) + " (written from Bash)", Files: files}
 	}
 	return Decision{Decision: Allow}
 }

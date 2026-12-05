@@ -156,17 +156,13 @@ async function bridge($, e, next, sub) {
   return { ...result, additionalContext: [...(result.additionalContext ?? []), context] }
 }
 
-// brain guard judges the command before it runs (an append to a baseline over its cap is denied) and after (a file
-// it wrote that a Write would be refused or warned for is told to the model).
+// brain guard judges the command before it runs: an append to a baseline over its cap is denied. What the command
+// wrote is judged after it by `brain hook post` (the PostToolUse bridge), which a session started before an install
+// also runs, since this module loads once per session.
 async function guardBash($, e, next) {
-  const ask = event => brain($, ['guard'], JSON.stringify({ hook_event_name: event, tool_name: 'Bash', tool_input: inputOf(e), cwd }))
-  const before = verdictOf(await ask('PreToolUse'))
+  const before = verdictOf(await brain($, ['guard'], JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: inputOf(e), cwd })))
   if (before.decision === 'block') return { deny: `brain guard: ${before.reason}` }
-  const result = await next(e)
-  if (result.deny !== undefined) return result
-  const after = verdictOf(await ask('PostToolUse'))
-  if (after.decision !== 'warn') return result
-  return { ...result, context: [...(result.context ?? []), `brain guard: ${after.reason}`] }
+  return next(e)
 }
 
 async function brain($, args, stdin) {

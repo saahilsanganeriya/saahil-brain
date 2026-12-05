@@ -17,7 +17,8 @@ import (
 // left uncounted (curate.merge dropped the same unit for twelve dreams and every metric read clean), or the edits the
 // run's cap held back left uncounted (on 2026-10-12 every hub, merge, card and verify edit was held and none showed),
 // or the held edits that never return left among those that do (on 2026-10-14 all 6 held were lost and read as waiting),
-// or the held edits carried to the next dream left uncounted (they are neither lost nor landed in their own run).
+// or the held edits carried to the next dream left uncounted (they are neither lost nor landed in their own run), or
+// the guard's verdicts on Bash writes left out (on 2026-12-05 only the transcripts could tell whether it fired).
 func TestSnapshotCountsTheLastDayFromEverySource(t *testing.T) {
 	root := t.TempDir()
 	now := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
@@ -64,7 +65,9 @@ func TestSnapshotCountsTheLastDayFromEverySource(t *testing.T) {
 		{"2026-10-09T11:04:00Z", "s1", "pull", `["brain_search","mcp"]`, `[]`},
 		{"2026-10-09T11:05:00Z", "s1", "pull", `["brain_show","cli"]`, `[]`},
 		{"2026-10-09T11:06:00Z", "s1", "end", `["ignored"]`, `["b"]`},
+		{"2026-10-09T11:07:00Z", "s1", "guard", `["warn"]`, `["work/box/STATE.md"]`},
 		{"2026-10-07T11:00:00Z", "s0", "prompt", `[]`, `["c"]`},
+		{"2026-10-07T11:01:00Z", "s0", "guard", `["warn"]`, `["work/box/STATE.md"]`},
 	} {
 		if _, err := st.DB.Exec(`INSERT INTO lookups(time, session, hook, candidates, chosen, abstained, ms) VALUES (?,?,?,?,?,0,40)`,
 			r.at, r.session, r.hook, r.cands, r.chosen); err != nil {
@@ -83,8 +86,9 @@ func TestSnapshotCountsTheLastDayFromEverySource(t *testing.T) {
 	if s.LLM["dream"].Calls != 1 {
 		t.Errorf("llm %+v, want the one call of the last day", s.LLM)
 	}
-	if s.Hooks.Prompts != 1 || s.Hooks.Shown != 2 || s.Hooks.Opened != 1 || s.Hooks.Ignored != 1 || s.Hooks.PullSessions != 1 {
-		t.Errorf("hooks %+v, want 1 prompt, 2 shown, 1 opened (z was never shown), 1 ignored, 1 pulling session", s.Hooks)
+	if s.Hooks.Prompts != 1 || s.Hooks.Shown != 2 || s.Hooks.Opened != 1 || s.Hooks.Ignored != 1 || s.Hooks.PullSessions != 1 ||
+		s.Hooks.GuardWarnings != 1 {
+		t.Errorf("hooks %+v, want 1 prompt, 2 shown, 1 opened (z was never shown), 1 ignored, 1 pulling session, 1 guard verdict", s.Hooks)
 	}
 	if s.Pulls["brain_search/mcp"] != 2 || s.Pulls["brain_show/cli"] != 1 {
 		t.Errorf("pulls %v", s.Pulls)

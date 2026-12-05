@@ -29,7 +29,7 @@ func (f fixture) rows(t *testing.T, session, hook, cands, chosen string) int {
 func (f fixture) post(t *testing.T, session, tool string, input any) {
 	t.Helper()
 	raw, _ := json.Marshal(input)
-	if err := Post(f.env, Input{SessionID: session, Cwd: f.cwd, ToolName: tool, ToolInput: raw}); err != nil {
+	if _, err := Post(f.env, Input{SessionID: session, Cwd: f.cwd, ToolName: tool, ToolInput: raw}); err != nil {
 		t.Fatal(err)
 	}
 }

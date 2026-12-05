@@ -881,3 +881,21 @@ a new person showed steps that only ever happened by hand, and values that only 
 - **Rule.** A guard on one tool guards one door: list every way an agent writes the file (here the shell), and
   judge each of them, or the rule holds only where it is least needed. A write a parser cannot see (a python
   script in a heredoc) still goes through; the lint at each dream reports it.
+
+## 56. The Bash guard reached only the sessions that started after it was installed
+
+- **Symptom.** In the day after the Bash guard was installed (2026-12-04 23:27Z), 83 Bash appends went to a work box
+  STATE.md and none got a verdict. One coordinator session, started 3.5 h before the install, appended 82 times; its
+  box's STATE.md grew from 10.9 KB to 100 KB. A session started after the install was refused at once.
+- **Cause.** The guard's Bash route is in the Claude Code mod's hooks module, and a session loads that module once,
+  at its start. A long session (a coordinator runs for days) keeps the module it started with. The binary that the
+  hooks call is read from disk on each call, so a change there reaches every session; a change in the module does not.
+- **Fix.** `brain hook post` judges the baselines and notes that a Bash command wrote and returns the verdict as
+  additional context. Every mod version since 2026-10-08 bridges PostToolUse to that hook, and Codex runs it too.
+  A file over its cap gets the cap verdict alone, so the hook stays inside its 100 ms budget on a 1.7 MB file. Each
+  verdict writes a `guard` lookups row, and `brain metrics` counts them. The mod keeps only the before-check, which
+  can refuse a command. A replay of the recorded commands through the real hook on a shadow brain: writes to an
+  over-cap STATE.md told 0 of 900 before and 898 after (DEV), 0 of 109 before and 107 after (TEST); reads told 0 of
+  561 and 0 of 32; appends under the cap told 0 of 10 and 0 of 2; hook time on a write p95 26 and 33 ms.
+- **Rule.** Put a check where every running session calls it. Code that a host loads once per session reaches only
+  new sessions, so a fix there is not live until the longest session ends.

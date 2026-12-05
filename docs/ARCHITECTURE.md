@@ -157,10 +157,10 @@ and to record what each session did. Every hook fails open: on any error it prin
 |---|---|---|---|---|
 | session start (L0 digest) | `SessionStart`, `SubagentStart` → `brain hook start` | `SessionStart` | `sessionStart` | extension `before_agent_start` |
 | prompt (L1 pointers) | `UserPromptSubmit` → `brain hook prompt` | `UserPromptSubmit` | none (Cursor cannot inject on submit) | extension |
-| after a tool call | `PostToolUse` → `brain hook post` (counts opened / followed pointers) | `PostToolUse` | — | — |
+| after a tool call | `PostToolUse` → `brain hook post` (counts opened / followed pointers; judges the brain files a Bash command wrote) | `PostToolUse` | — | — |
 | session end | `SessionEnd` → `brain hook end` (writes the session note in the background) | — | — | — |
 | after compaction | `PostCompact` → `brain hook compact` | — | — | — |
-| write guard | `tool.call` on Write / Edit / Read under `~/brain`, and on a Bash command that names a baseline, → `brain guard` | lint at dream | lint at dream | lint at dream |
+| write guard | `tool.call` on Write / Edit / Read under `~/brain`, and before a Bash command that names a baseline, → `brain guard`; after a Bash command, `brain hook post` | after a Bash command, `brain hook post`; else lint at dream | lint at dream | lint at dream |
 | mesh inbox | `PostToolUse`, `UserPromptSubmit`, `Stop` → `brain hook inbox` (in `settings.json`) | `PostToolUse`, `Stop` | `stop` | — |
 | pull tools (L2) | in-process tools `mcp__saahil-brain__brain_*` | `brain mcp` (stdio) | `brain mcp` | CLI / MCP |
 
@@ -199,11 +199,18 @@ layer, because one bad baseline costs every session.
 | a new spec, plan or report under `work/` without the 4-field header, or a section > 20 KB | warn |
 | `STATE.md` over 8 KB, ledger-style growth, an invalid `CARD.md`, `MEMORY.md`, hub or note | block |
 | a Bash command that appends (`>>`, `tee -a`) to a baseline already over its cap | block |
-| a file that a Bash command wrote (`>`, `>>`, `tee`, `sed -i`, `perl -i`, `cp`/`mv` onto), where a Write would get a block or a warning | warn, after the command |
+| a baseline or note that a Bash command wrote (`>`, `>>`, `tee`, `sed -i`, `perl -i`, `cp`/`mv` onto), where a Write would get a block or a warning | warn, after the command, from `brain hook post`; a file over its cap gets the cap verdict alone |
 | a Read of a doc over 50 KB | allowed; the result gets "N sections — use brain_sections" appended |
 
 The brain-ready header for big docs: `type`, `status`, `summary`, `hubs`; H2 sections of ≤ ~20 KB; links to results
 by relative path. Hosts without the mod get the same checks from `brain lint` at every dream.
+
+**Why the after-check is in `brain hook post`.** The mod's hooks module loads once, when a session starts. A session
+that started before an install keeps the old module: on 2026-12-05 a coordinator that started before the Bash guard
+was installed appended to its STATE.md 82 times with no verdict. Every mod version runs `brain hook post` after each
+tool call, and the binary is read from disk on each call, so that hook reaches every session and Codex too. Each
+verdict it gives writes a `guard` row to `lookups`; `brain metrics` counts them. Only the before-check, which can
+refuse the command, stays in the mod.
 
 ## 7. The dream
 

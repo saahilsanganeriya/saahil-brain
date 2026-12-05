@@ -20,17 +20,17 @@ import (
 const Window = 24 * time.Hour
 
 type Snapshot struct {
-	Machine string             `json:"machine"`
-	Version string             `json:"version"`
-	At      time.Time          `json:"at"`
-	Dreams  Dreams             `json:"dreams"`
-	LLM     map[string]Spend   `json:"llm"`   // by workflow, last 24 h
+	Machine string           `json:"machine"`
+	Version string           `json:"version"`
+	At      time.Time        `json:"at"`
+	Dreams  Dreams           `json:"dreams"`
+	LLM     map[string]Spend `json:"llm"` // by workflow, last 24 h
 	// calls that cost money and gave no answer (a ceiling hit, an error result), every workflow, last 24 h
-	FailedCalls Spend `json:"llm_failed"`
-	Hooks   Hooks              `json:"hooks"` // last 24 h
-	Pulls   map[string]int     `json:"pulls"` // "<verb>/<mcp|cli>" calls, last 24 h
-	Evals   map[string]float64 `json:"evals"` // "<eval>/<all|dev|test>/<metric>" from the newest reports
-	EvalsAt string             `json:"evals_at,omitempty"`
+	FailedCalls Spend              `json:"llm_failed"`
+	Hooks       Hooks              `json:"hooks"` // last 24 h
+	Pulls       map[string]int     `json:"pulls"` // "<verb>/<mcp|cli>" calls, last 24 h
+	Evals       map[string]float64 `json:"evals"` // "<eval>/<all|dev|test>/<metric>" from the newest reports
+	EvalsAt     string             `json:"evals_at,omitempty"`
 }
 
 type Dreams struct {
@@ -67,6 +67,8 @@ type Hooks struct {
 	PromptsTimed      int                `json:"prompts_timed"`
 	PromptsStaleNames int                `json:"prompts_stale_names"`
 	PromptPartsP95Ms  map[string]float64 `json:"prompt_parts_p95_ms,omitempty"`
+	// verdicts the post hook gave on a Bash command that left a brain baseline or note over its cap or invalid
+	GuardWarnings int `json:"guard_warnings"`
 }
 
 // promptParts are the parts of the prompt hook that lookups.phases times, in the order they run.
@@ -227,6 +229,8 @@ func (s *Snapshot) readHooks(db *sql.DB, from string) error {
 			}
 		case "end":
 			s.Hooks.Ignored += len(chosen)
+		case "guard":
+			s.Hooks.GuardWarnings++
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -395,6 +399,7 @@ func Table(cur, prev Snapshot, hasPrev bool) string {
 	row("pointers shown", float64(cur.Hooks.Shown), float64(prev.Hooks.Shown), "%.0f")
 	row("pointers opened", float64(cur.Hooks.Opened), float64(prev.Hooks.Opened), "%.0f")
 	row("pointers ignored (session ended)", float64(cur.Hooks.Ignored), float64(prev.Hooks.Ignored), "%.0f")
+	row("Bash writes told by the guard (post hook)", float64(cur.Hooks.GuardWarnings), float64(prev.Hooks.GuardWarnings), "%.0f")
 	sum := func(m map[string]int, channel string) (n int) {
 		for k, v := range m {
 			if strings.HasSuffix(k, "/"+channel) {
