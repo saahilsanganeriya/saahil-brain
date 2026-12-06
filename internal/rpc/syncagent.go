@@ -111,6 +111,7 @@ func withSyncAgent(ctx context.Context, record []byte) []byte {
 	}
 	agent, _ := json.Marshal(SyncAgentState(ctx))
 	fields["agent"] = agent
+	fields["sleep"], _ = json.Marshal(LastSleep())
 	if reloaded := LastSyncAgentReload(time.Now()); reloaded != "" {
 		fields["reloaded"], _ = json.Marshal(reloaded)
 		fields["reloadRecord"], _ = json.Marshal(SyncAgentReloadRecord(time.Now()))

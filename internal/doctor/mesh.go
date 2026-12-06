@@ -100,7 +100,8 @@ func checkSkeleton(context.Context) (Status, string) {
 	return OK, root
 }
 
-// checkSync reads the laptop's last Unison run (through the bridge from the devbox): < 70 min old and clean.
+// checkSync reads the laptop's last Unison run (through the bridge from the devbox): clean, and at most 70 min old in
+// the time the laptop was awake.
 func checkSync(ctx context.Context) (Status, string) {
 	var raw []byte
 	if config.ThisMachine() == config.Laptop {
@@ -132,16 +133,25 @@ func checkSync(ctx context.Context) (Status, string) {
 			Path   string `json:"path"`
 			Reason string `json:"reason"`
 		} `json:"failed"`
-		Repeated []string `json:"repeated"`
+		Repeated []string  `json:"repeated"`
+		Sleep    rpc.Sleep `json:"sleep"` // the same
 	}
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		return Fail, err.Error()
 	}
 	if config.ThisMachine() == config.Laptop {
 		rec.Reloaded = rpc.LastSyncAgentReload(time.Now())
+		rec.Sleep = rpc.LastSleep()
 	}
 	age := time.Since(rec.Ended).Round(time.Minute)
 	detail := fmt.Sprintf("last sync %s ago, exit %d: %s", age, rec.ExitCode, rec.Summary)
+	// a laptop asleep runs no hourly tick: only the time it was awake since the sync counts
+	awake := rec.Sleep.AwakeSince(rec.Ended, time.Now()).Round(time.Minute)
+	sleepNote := ""
+	if age > 70*time.Minute && !rec.Sleep.Slept.IsZero() {
+		sleepNote = fmt.Sprintf("; the laptop's last sleep %s to %s: awake %s since this sync",
+			rec.Sleep.Slept.UTC().Format("2006-01-02T15:04Z"), rec.Sleep.Woke.UTC().Format("2006-01-02T15:04Z"), awake)
+	}
 	// unison exit 2 for files a live agent wrote during the run is no failure: the next run carries them, as it does a
 	// skipped file; a file that failed in the previous run too is not carried, so it stays red
 	writtenDuringRun := rec.ExitCode == 2 && len(rec.Failed) > 0 && len(rec.Repeated) == 0
@@ -154,7 +164,8 @@ func checkSync(ctx context.Context) (Status, string) {
 		detail = fmt.Sprintf("last sync %s ago, exit 2: %d files written during the run, the next run carries them: %s",
 			age, len(paths), strings.Join(paths[:min(len(paths), 3)], ", "))
 	}
-	if (rec.ExitCode < 2 || writtenDuringRun) && age <= 70*time.Minute {
+	detail += sleepNote
+	if (rec.ExitCode < 2 || writtenDuringRun) && awake <= 70*time.Minute {
 		if rec.Reloaded != "" {
 			return Warn, detail + "; " + rec.Reloaded
 		}

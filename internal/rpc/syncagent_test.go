@@ -1,8 +1,15 @@
 package rpc
 
 import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"saahil.local/brain/internal/config"
 )
 
 // TestSyncAgentStateNamesWhyNoSyncRan catches a stale laptop sync that names no cause: on 2026-10-15 the hourly sync
@@ -33,5 +40,24 @@ func TestSyncAgentStateNamesWhyNoSyncRan(t *testing.T) {
 				t.Errorf("%s: %q lacks %q", c.name, got, w)
 			}
 		}
+	}
+}
+
+// TestSyncStatusCarriesTheLaptopsLastSleep catches the devbox's sync.last staying red for a laptop that slept: the
+// devbox reads the record only through the bridge, so the sleep must travel in it.
+func TestSyncStatusCarriesTheLaptopsLastSleep(t *testing.T) {
+	h := testHandler(t)
+	saved := LastSleep
+	defer func() { LastSleep = saved }()
+	woke := time.Date(2026, 12, 6, 22, 59, 0, 0, time.UTC)
+	LastSleep = func() Sleep { return Sleep{Slept: woke.Add(-13 * time.Hour), Woke: woke} }
+	_ = os.MkdirAll(config.StateDir(), 0o700)
+	_ = os.WriteFile(filepath.Join(config.StateDir(), "sync-last.json"), []byte(`{"exitCode":1}`), 0o600)
+	resp := h.Handle(context.Background(), Request{Op: "sync-status"})
+	var rec struct {
+		Sleep Sleep `json:"sleep"`
+	}
+	if err := json.Unmarshal(resp.Result, &rec); err != nil || !rec.Sleep.Woke.Equal(woke) {
+		t.Errorf("sync-status %s (err %v): sleep %+v, want the laptop's wake at %s", resp.Result, err, rec.Sleep, woke)
 	}
 }

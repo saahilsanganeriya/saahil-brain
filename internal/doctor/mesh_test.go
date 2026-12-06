@@ -87,3 +87,38 @@ func TestSyncLineToleratesOnlyFilesWrittenDuringTheRun(t *testing.T) {
 		}
 	}
 }
+
+// TestSyncLineCountsOnlyTheTimeTheLaptopWasAwake catches sync.last red on 2026-12-06 for a sync 13 h old with the
+// hourly agent "waiting (not running), last exit 0", a record that reads the same for a laptop asleep (no hourly
+// tick is due) and for a launchd that stopped spawning the agent. The line takes the laptop's last sleep out of the
+// gap: ok while the laptop has been awake 70 min or less since the sync, red with the awake time after that.
+func TestSyncLineCountsOnlyTheTimeTheLaptopWasAwake(t *testing.T) {
+	t.Setenv("BRAIN_HOME", t.TempDir())
+	t.Setenv("BRAIN_MACHINE", "laptop")
+	_ = os.MkdirAll(config.StateDir(), 0o700)
+	saved, savedAgent := rpc.LastSleep, rpc.SyncAgentState
+	defer func() { rpc.LastSleep, rpc.SyncAgentState = saved, savedAgent }()
+	rpc.SyncAgentState = func(context.Context) string { return "hourly agent com.saahil.brain-sync waiting (not running)" }
+	now := time.Now()
+	ended := now.Add(-13*time.Hour - 8*time.Minute)
+	rec := fmt.Sprintf(`{"ended":%q,"exitCode":1,"summary":"skipped: one file"}`, ended.Format(time.RFC3339))
+	_ = os.WriteFile(filepath.Join(config.StateDir(), "sync-last.json"), []byte(rec), 0o600)
+	for _, tc := range []struct {
+		name       string
+		sleep      rpc.Sleep
+		want       Status
+		wantInLine string
+	}{
+		{"asleep from 5 min after the sync to 9 min ago", rpc.Sleep{Slept: ended.Add(5 * time.Minute), Woke: now.Add(-9 * time.Minute)}, OK, "awake 14m"},
+		{"asleep, then awake 3 h with no sync", rpc.Sleep{Slept: ended.Add(5 * time.Minute), Woke: now.Add(-3 * time.Hour)}, Fail, "awake 3h5m"},
+		{"only the part of a sleep after the sync counts", rpc.Sleep{Slept: ended.Add(-3 * time.Hour), Woke: now.Add(-3 * time.Hour)}, Fail, "awake 3h0m"},
+		{"last sleep ended before the sync", rpc.Sleep{Slept: ended.Add(-2 * time.Hour), Woke: ended.Add(-time.Hour)}, Fail, "awake 13h8m"},
+		{"no sleep on record", rpc.Sleep{}, Fail, "waiting (not running)"},
+	} {
+		rpc.LastSleep = func() rpc.Sleep { return tc.sleep }
+		status, detail := checkSync(context.Background())
+		if status != tc.want || !strings.Contains(detail, tc.wantInLine) {
+			t.Errorf("%s: %s %q, want %s naming %q", tc.name, status, detail, tc.want, tc.wantInLine)
+		}
+	}
+}
