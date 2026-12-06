@@ -899,3 +899,19 @@ a new person showed steps that only ever happened by hand, and values that only 
   561 and 0 of 32; appends under the cap told 0 of 10 and 0 of 2; hook time on a write p95 26 and 33 ms.
 - **Rule.** Put a check where every running session calls it. Code that a host loads once per session reaches only
   new sessions, so a fix there is not live until the longest session ends.
+
+## 57. A sleeping laptop read the same as a stalled sync agent
+
+- **Symptom.** `brain doctor` showed `sync.last` red on both machines: "last sync 13h8m0s ago, exit 1 … hourly agent
+  waiting (not running), runs 41, last exit 0". No record told whether the laptop was asleep (no hourly tick is due)
+  or awake while launchd did not start the agent. In the same run the laptop answered for 10 minutes, then slept in
+  the middle of a sync.
+- **Cause.** The line measured the age of the last sync in wall-clock time. A laptop asleep runs no LaunchAgent, so
+  every night and every closed lid made the line red, and a real stall looked the same.
+- **Fix.** The bridge's `sync-status` adds the laptop's last sleep and wake (macOS `kern.sleeptime` and
+  `kern.waketime`). `sync.last` subtracts the part of that sleep that falls after the last sync. The line is ok while
+  the laptop was awake 70 min or less since the sync, and it names the sleep and the awake time. After 70 min awake
+  it is red, as before, with the awake time. Only the last sleep is on record, so an earlier sleep counts as awake
+  time: the line can be red for a laptop that slept twice, but never ok for one that was awake.
+- **Rule.** A staleness check on a machine that sleeps measures the time the machine was awake. Wall-clock age
+  alone cannot tell "off" from "broken".
