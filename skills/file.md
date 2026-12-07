@@ -59,7 +59,8 @@ ONE JSON object, nothing else. Schema:
 | `as_of` | the material's `as_of`; else the date of `metadata.modified`; else `today` |
 | `body` | markdown; the whole note ≤ 4 KB (frontmatter included) — an over-cap note is REJECTED, so compress: keep every fact, drop narration, point `sources` at the original; a lesson body ≤ 300 chars |
 
-Ops you may use: `add_note`, `update_note` (on a note you add in this same answer), `link`. Never `delete`.
+Ops you may use: `add_note`, `update_note` (on a note you add in this same answer, or on the note a repair gives you
+as `existing`), `link`. Never `delete`.
 
 ## Rules
 

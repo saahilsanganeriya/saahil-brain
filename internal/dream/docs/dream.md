@@ -96,7 +96,9 @@ no-op, not an edit. Every overwritten file is first copied to `.archive/dream/<r
 
 A delta skill's answer is applied in dry run first. When the applier refuses an op there (a cap, an id that does not
 resolve), the step asks the same skill one more time. The input of that call holds only the refused ops and the reason
-for each, and its key is `<step>.repair`. The ops of the repair answer replace the refused ops, and the applier checks
+for each, and its key is `<step>.repair`. A refused `add_note` whose id a note or hub already holds also carries the
+text of that file as `existing`, and the repair may change that note with an `update_note`. Without that text, the
+repair dropped the op or added the facts under a new id. The ops of the repair answer replace the refused ops, and the applier checks
 all the ops again. An op that it refuses again, or that the repair leaves out, becomes no edit: the step record counts
 it in `refused`, and its reason names the first one. A refused `delete` is not repaired.
 

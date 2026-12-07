@@ -560,21 +560,31 @@ func (a *applier) load(id string) (*entry, error) {
 	if !slugRE.MatchString(id) {
 		return nil, fmt.Errorf("id %q is not a slug", id)
 	}
+	path, b, err := Existing(a.root, id)
+	if b == nil || err != nil {
+		return nil, err
+	}
+	n, err := Parse(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &entry{note: n, orig: b}, nil
+}
+
+// Existing reads the note or hub file that holds id, the one an add_note of that id collides with; nil when none does.
+func Existing(root, id string) (string, []byte, error) {
+	if !slugRE.MatchString(id) {
+		return "", nil, nil
+	}
 	for _, dir := range []string{"notes", "hubs"} {
-		b, err := os.ReadFile(filepath.Join(a.root, dir, id+".md"))
+		path := filepath.Join(dir, id+".md")
+		b, err := os.ReadFile(filepath.Join(root, path))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err != nil {
-			return nil, err
-		}
-		n, err := Parse(b)
-		if err != nil {
-			return nil, fmt.Errorf("%s/%s.md: %w", dir, id, err)
-		}
-		return &entry{note: n, orig: b}, nil
+		return path, b, err
 	}
-	return nil, nil
+	return "", nil, nil
 }
 
 func (a *applier) resolve(kind, ref string) bool {

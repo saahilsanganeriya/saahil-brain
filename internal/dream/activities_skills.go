@@ -63,13 +63,17 @@ func (a *Activities) SkillStep(ctx context.Context, in LLMStepInput) (LLMStepRes
 }
 
 type refusedOp struct {
-	Op     delta.Op `json:"op"`
-	Reason string   `json:"reason"`
+	Op       delta.Op `json:"op"`
+	Reason   string   `json:"reason"`
+	Existing string   `json:"existing,omitempty"`
 }
 
 const repairAsk = "The applier refused these ops of your answer, for the reason given with each. Answer with a delta " +
 	"that holds a corrected op for each one, following the skill's rules and keeping every fact (a fact that does " +
-	"not fit one note type goes in another); leave out an op you cannot correct."
+	"not fit one note type goes in another); leave out an op you cannot correct. An add_note whose id a note " +
+	"already holds comes with that note's file as existing: correct it with an update_note on that id (set the " +
+	"fields that change, append_body or replace_body), which is allowed here though you did not add the note; keep " +
+	"the facts of both, and an older fact the new one replaces stays with its date (was X as of D)."
 
 // repairRefused asks the skill once more, with only the ops the applier refused and why, and swaps its answer in for
 // them: a refused op was dropped for good, and the file step lost every over-long lesson that way. One round only;
@@ -88,7 +92,15 @@ func (a *Activities) repairRefused(ctx context.Context, in LLMStepInput, out LLM
 	for _, r := range rep.Rejected {
 		if r.Op != "delete" && r.Index < len(d.Ops) && !refused[r.Index] {
 			refused[r.Index] = true
-			ask.Refused = append(ask.Refused, refusedOp{Op: d.Ops[r.Index], Reason: r.Reason})
+			ro := refusedOp{Op: d.Ops[r.Index], Reason: r.Reason}
+			if op := ro.Op; op.Op == "add_note" && op.Note != nil {
+				_, b, err := delta.Existing(a.Cfg.BrainRoot, op.Note.ID)
+				if err != nil {
+					return d, out, nil, 0, err
+				}
+				ro.Existing = string(b)
+			}
+			ask.Refused = append(ask.Refused, ro)
 		}
 	}
 	if len(refused) == 0 {

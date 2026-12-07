@@ -107,6 +107,50 @@ func TestSkillStepRepairsRefusedOpsOnce(t *testing.T) {
 	}
 }
 
+// TestSkillStepRepairGetsTheNoteItsIDTakes catches a repair asked to fix "id X already exists: use update_note" with
+// no copy of note X: from 2026-11-02 to 2026-12-07 every such repair either left the op out (the tracker's newer
+// ticket lists lost on 11-15, 11-22 and 12-07) or filed the facts under a new id (duplicates on 11-02, 11-04, 11-13).
+func TestSkillStepRepairGetsTheNoteItsIDTakes(t *testing.T) {
+	brain, skills := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(brain, "inbox/box-tickets.md"), "box works on T-2\n")
+	write(t, filepath.Join(brain, "hubs/git.md"), "---\nid: git\ntype: hub\nstatus: current\nsummary: git\n---\n")
+	write(t, filepath.Join(brain, "notes/finding-box-tickets.md"), "---\nid: finding-box-tickets\ntype: finding\n"+
+		"status: current\nsummary: box works on T-1\nscope: work\nhubs: [git]\nevidence: [inbox/box-tickets.md]\n---\n"+
+		"Box works on T-1 (tracker day 1).\n")
+	write(t, filepath.Join(skills, "file.md"), "# skill file\n")
+	var repairInput string
+	fake := &llm.Fake{Respond: func(c llm.Call) llm.Result {
+		if !strings.Contains(c.Input, `"refused":`) {
+			return llm.Result{JSON: json.RawMessage(`{"ops":[{"op":"add_note","note":{"id":"finding-box-tickets",
+ "type":"finding","status":"current","summary":"box works on T-2","scope":"work","hubs":["git"],
+ "evidence":["inbox/box-tickets.md"],"body":"Box works on T-2 (tracker day 2)."}}]}`)}
+		}
+		repairInput = c.Input
+		if !strings.Contains(c.Input, "Box works on T-1 (tracker day 1).") {
+			return llm.Result{JSON: json.RawMessage(`{"ops":[]}`)}
+		}
+		return llm.Result{JSON: json.RawMessage(`{"ops":[{"op":"update_note","id":"finding-box-tickets",
+ "set":{"summary":"box works on T-2"},"replace_body":"Box works on T-2 (tracker day 2); was T-1 (day 1)."}]}`)}
+	}}
+	ledger, err := llm.OpenLedger(filepath.Join(brain, ".index", "brain.db"), filepath.Join(brain, ".data", "llm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+	acts := &Activities{Cfg: Config{BrainRoot: brain, SkillsDir: skills}, LLM: fake, Ledger: ledger}
+	in := LLMStepInput{Workflow: "dream", Step: "file", Skill: "file", Model: "m", BudgetUSD: 0.5,
+		Material: []Material{{Rel: "inbox/box-tickets.md", Abs: filepath.Join(brain, "inbox/box-tickets.md")}}}
+
+	out, err := acts.SkillStep(context.Background(), in)
+
+	if err != nil || out.Refused != 0 || len(out.Edits) != 1 || !strings.Contains(out.Edits[0].Content, "T-2") {
+		t.Fatalf("the newer facts did not reach the note its id takes: %+v %v\nrepair input %s", out, err, repairInput)
+	}
+	if !strings.Contains(repairInput, `"existing":`) {
+		t.Fatalf("the repair input does not give the existing note as existing: %s", repairInput)
+	}
+}
+
 // TestSkillStepRetriesABrokenAnswer catches a skill answer that is not a delta being kept in the ledger as done: every
 // later dream would then get the same broken answer for $0, fail the step, and never advance past that material.
 func TestSkillStepRetriesABrokenAnswer(t *testing.T) {
