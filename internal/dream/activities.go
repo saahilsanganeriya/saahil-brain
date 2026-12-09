@@ -52,6 +52,8 @@ type Material struct {
 	Abs   string    `json:"abs"`
 	MTime time.Time `json:"mtime"`
 	Size  int64     `json:"size"`
+	// Attempt counts the file step's earlier answers that left this capture out; > 0 only on a waiting capture.
+	Attempt int `json:"attempt,omitempty"`
 }
 
 type MaterialCounts struct {
@@ -70,6 +72,13 @@ type State struct {
 	LastRunID  string               `json:"last_run_id"`
 	LastRun    time.Time            `json:"last_run"` // start of the last dream that reached the model: the gate's clock
 	Watermarks map[string]time.Time `json:"watermarks"`
+	// WaitingCaptures are captures behind the watermark that an answer left out: the next dream asks for them again.
+	WaitingCaptures []WaitingCapture `json:"waiting_captures,omitempty"`
+}
+
+type WaitingCapture struct {
+	Rel     string `json:"rel"`
+	Attempt int    `json:"attempt"`
 }
 
 type GateInput struct {
@@ -88,6 +97,7 @@ type GateResult struct {
 	Prev     map[string]time.Time
 	Next     map[string]time.Time // per area; applied only for areas whose step ran
 	LastRun  time.Time
+	Waiting  []WaitingCapture // the state's list (files that still exist), kept when the file step does not answer
 }
 
 const bigDocBytes = config.SectionWarnBytes
@@ -115,6 +125,7 @@ func (a *Activities) Gate(_ context.Context, in GateInput) (GateResult, error) {
 		return res, err
 	}
 	res.Captures, res.Counts.CapturesWaiting = capped(captures, MaxCaptures, res.Next, "captures")
+	res.Captures, res.Waiting = a.withWaiting(res.Captures, st.WaitingCaptures)
 	res.Counts.Captures = len(res.Captures)
 
 	// Doc history before the first dream is the backfill's job; the dream starts from the last day.
@@ -160,6 +171,30 @@ func (a *Activities) Gate(_ context.Context, in GateInput) (GateResult, error) {
 		res.Sessions, res.Captures, res.BigDocs = nil, nil, nil
 	}
 	return res, err
+}
+
+// withWaiting puts the captures an earlier answer left out before the scanned ones, oldest material first; one the
+// scan found again (it changed since) keeps its attempt, and one whose file is gone is dropped from the list.
+func (a *Activities) withWaiting(scanned []Material, waiting []WaitingCapture) ([]Material, []WaitingCapture) {
+	at := make(map[string]int, len(scanned))
+	for i, m := range scanned {
+		at[m.Rel] = i
+	}
+	var out []Material
+	var kept []WaitingCapture
+	for _, w := range waiting {
+		if i, ok := at[w.Rel]; ok {
+			scanned[i].Attempt = w.Attempt
+			kept = append(kept, w)
+			continue
+		}
+		abs := a.path(filepath.FromSlash(w.Rel))
+		if fi, err := os.Stat(abs); err == nil && fi.Mode().IsRegular() {
+			out = append(out, Material{Rel: w.Rel, Abs: abs, MTime: fi.ModTime(), Size: fi.Size(), Attempt: w.Attempt})
+			kept = append(kept, w)
+		}
+	}
+	return append(out, scanned...), kept
 }
 
 type root struct{ abs, relPrefix string }
@@ -646,7 +681,8 @@ type LLMStepResult struct {
 	Cached  bool
 	StopLLM bool
 	Edits   []Edit
-	Refused int // ops the applier refused, other than deletes (those come back as delete edits)
+	Refused int      // ops the applier refused, other than deletes (those come back as delete edits)
+	LeftOut []string // file step: the material paths that no op the applier accepted names
 }
 
 const (
@@ -665,6 +701,7 @@ type payloadFile struct {
 	Path      string `json:"path"`
 	Content   string `json:"content"`
 	Truncated bool   `json:"truncated,omitempty"`
+	Attempt   int    `json:"attempt,omitempty"`
 }
 
 func (a *Activities) LLMStep(ctx context.Context, in LLMStepInput) (LLMStepResult, error) {
@@ -772,7 +809,7 @@ func buildInput(in LLMStepInput) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		f := payloadFile{Path: m.Rel}
+		f := payloadFile{Path: m.Rel, Attempt: m.Attempt}
 		if len(b) > fileContentCap {
 			b, f.Truncated = b[:fileContentCap], true
 		}

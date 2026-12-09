@@ -128,6 +128,8 @@ type run struct {
 	stopLLM    string
 	modelDown  bool            // the probe got no answer: no step asks the model, and the gate's clock stays
 	consumed   map[string]bool // material areas whose step ran; only these watermarks advance
+	waiting    []WaitingCapture
+	waitingSet bool // the file step answered: waiting replaces the state's list
 }
 
 var a *Activities // activity references only; never called directly in the workflow
@@ -284,12 +286,14 @@ func (r *run) llm(s llmStep, material []Material) {
 	}
 	rec := StepRecord{Name: s.name, Status: out.Status, Reason: out.Reason, CostUSD: out.CostUSD,
 		Called: out.Called, Cached: out.Cached, Refused: out.Refused}
+	heldFrom := len(material)
 	switch {
 	case len(out.Edits) == 0:
 	case s == fileStep && len(material) > 0 &&
 		workflow.GetVersion(r.ctx, "file-holds-whole-capture", workflow.DefaultVersion, 1) == 1:
 		var waiting int
 		if rec.Edits, waiting = r.fileCaptures(material, out.Edits); waiting > 0 {
+			heldFrom = len(material) - waiting
 			rec.Reason = strings.TrimPrefix(rec.Reason+fmt.Sprintf(
 				"; %d captures wait for the next dream: the edit cap has no room for the next one whole", waiting), "; ")
 		}
@@ -297,7 +301,45 @@ func (r *run) llm(s llmStep, material []Material) {
 		r.proposed = append(r.proposed, out.Edits...)
 		rec.Edits = r.apply(s.name, out.Edits)
 	}
+	if s == fileStep && out.Status == "ok" && len(material) > 0 &&
+		workflow.GetVersion(r.ctx, "file-asks-again-for-left-out", workflow.DefaultVersion, 1) == 1 {
+		rec.Reason = r.keepLeftOut(material, out.LeftOut, heldFrom, rec.Reason)
+	}
 	r.record(rec, began)
+}
+
+// maxLeftOut is how many answers may leave a capture out before the dream gives it up, as the backfill does.
+const maxLeftOut = 2
+
+// keepLeftOut lists for the next dream each capture this answer left out (attempt + 1) and each waiting capture the
+// cap held (its attempt as it was; a held scanned capture waits behind the watermark instead). A capture left out by
+// maxLeftOut answers is given up and named in the reason.
+func (r *run) keepLeftOut(material []Material, leftOut []string, heldFrom int, reason string) string {
+	r.waiting, r.waitingSet = nil, true
+	var waits int
+	var gaveUp []string
+	for i, m := range material {
+		switch {
+		case i >= heldFrom:
+			if m.Attempt > 0 {
+				r.waiting = append(r.waiting, WaitingCapture{Rel: m.Rel, Attempt: m.Attempt})
+			}
+		case !slices.Contains(leftOut, m.Rel):
+		case m.Attempt+1 >= maxLeftOut:
+			gaveUp = append(gaveUp, m.Rel)
+		default:
+			r.waiting = append(r.waiting, WaitingCapture{Rel: m.Rel, Attempt: m.Attempt + 1})
+			waits++
+		}
+	}
+	if waits > 0 {
+		reason += fmt.Sprintf("; %d captures left out wait for the next dream", waits)
+	}
+	if len(gaveUp) > 0 {
+		reason += fmt.Sprintf("; %d captures left out by %d answers, given up: %s", len(gaveUp), maxLeftOut,
+			strings.Join(gaveUp, ", "))
+	}
+	return strings.TrimPrefix(reason, "; ")
 }
 
 // fileCaptures applies the file step's answer one capture at a time, oldest first, each whole, as learn applies its
@@ -312,7 +354,12 @@ func (r *run) fileCaptures(captures []Material, edits []Edit) (applied, waiting 
 		in.Whole = true
 		n, held := r.applyUnit(in)
 		if held && n == 0 {
-			r.gate.Next[fileStep.area] = captures[i].MTime.Add(-time.Nanosecond)
+			// a waiting capture sits behind the watermark already: only a scanned one may move it back
+			for _, c := range captures[i:] {
+				if mark := c.MTime.Add(-time.Nanosecond); c.Attempt == 0 && mark.Before(r.gate.Next[fileStep.area]) {
+					r.gate.Next[fileStep.area] = mark
+				}
+			}
 			return applied, len(captures) - i
 		}
 		r.proposed = append(r.proposed, unit...)
@@ -606,6 +653,10 @@ func (r *run) commit(start time.Time) (Report, error) {
 		if r.consumed[area] {
 			state.Watermarks[area] = next
 		}
+	}
+	state.WaitingCaptures = r.gate.Waiting
+	if r.waitingSet {
+		state.WaitingCaptures = r.waiting
 	}
 	var commit string
 	if err := workflow.ExecuteActivity(r.det, a.Commit, CommitInput{Report: *r.rep, State: state}).

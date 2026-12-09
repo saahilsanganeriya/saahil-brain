@@ -413,7 +413,36 @@ func (a *Activities) applyDelta(ctx context.Context, in LLMStepInput, out LLMSte
 		out.Reason += "; first rejection: " + reasons[0]
 	}
 	out.Refused = len(reasons)
+	if in.Skill == "file" {
+		out.LeftOut = leftOut(in.Material, d, rep.Rejected)
+	}
 	return out, nil
+}
+
+// leftOut lists the material that no accepted op names anywhere (sources, evidence, or a body's "Full original"), so
+// an answer that files a capture through an update without its path in sources still counts as filing it.
+func leftOut(material []Material, d delta.Delta, rejected []delta.Rejection) []string {
+	refused := map[int]bool{}
+	for _, r := range rejected {
+		refused[r.Index] = true
+	}
+	var accepted []string
+	for i, op := range d.Ops {
+		if !refused[i] {
+			var b strings.Builder
+			enc := json.NewEncoder(&b)
+			enc.SetEscapeHTML(false) // a path with & or < must match as written
+			_ = enc.Encode(op)
+			accepted = append(accepted, b.String())
+		}
+	}
+	var out []string
+	for _, m := range material {
+		if !slices.ContainsFunc(accepted, func(op string) bool { return strings.Contains(op, m.Rel) }) {
+			out = append(out, m.Rel)
+		}
+	}
+	return out
 }
 
 // callOnce answers a key from the ledger for $0, or pays for one call when the run and daily caps allow it.

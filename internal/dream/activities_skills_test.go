@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"saahil.local/brain/internal/llm"
 )
@@ -370,4 +371,87 @@ func TestVerifyLeavesReplacedNotesAlone(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("verify would judge %v; want %v (a superseded or retired note is not a live claim)", got, want)
 	}
+}
+
+// Catches a capture lost for good when the file step's answer cites no op for it: the captures watermark moved past
+// it, so no later dream asked again (2026-11-25 05Z: an answer filed 1 of 4 inbox captures, and the other 3, an owner
+// statement among them, were in no note 14 days later). It waits for the next dream with "attempt": 1, and one left
+// out by two answers is given up, named in the step's reason, and not asked a third time.
+func TestACaptureNoOpCitesIsAskedAgainByTheNextDream(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		retryFiles bool
+		reason2    string
+	}{
+		{"filed on the retry", true, ""},
+		{"left out twice", false, "1 captures left out by 2 answers, given up: inbox/b.md"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			brain, skills := t.TempDir(), t.TempDir()
+			write(t, filepath.Join(brain, "hubs/index.md"), "---\nid: index\ntype: hub\nstatus: current\nsummary: home\n---\n")
+			write(t, filepath.Join(brain, "hubs/git.md"), "---\nid: git\ntype: hub\nstatus: current\nsummary: git\nbroader: [index]\n---\n")
+			for _, s := range []string{"distil", "file", "link", "hubs", "summarise", "verify"} {
+				write(t, filepath.Join(skills, s+".md"), "# skill "+s+"\n")
+			}
+			t0 := time.Now().UTC()
+			for i, rel := range []string{"inbox/a.md", "inbox/b.md"} {
+				write(t, filepath.Join(brain, rel), "a fact worth keeping "+rel+"\n")
+				mtime := t0.Add(-time.Hour + time.Duration(i)*time.Second)
+				if err := os.Chtimes(filepath.Join(brain, rel), mtime, mtime); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var asked [][]fileMaterial
+			fake := &llm.Fake{Respond: func(c llm.Call) llm.Result {
+				if !strings.HasPrefix(c.Skill, "# skill file") || strings.Contains(c.Input, `"refused":`) {
+					return llm.Result{JSON: json.RawMessage(`{"ops":[]}`)}
+				}
+				var in struct{ Material []fileMaterial }
+				_ = json.Unmarshal([]byte(c.Input), &in)
+				asked = append(asked, in.Material)
+				var ops []string
+				for _, m := range in.Material {
+					if m.Path == "inbox/b.md" && (m.Attempt == 0 || !tc.retryFiles) {
+						continue
+					}
+					id := "finding-" + strings.TrimSuffix(filepath.Base(m.Path), ".md") + "-fact"
+					ops = append(ops, `{"op":"add_note","note":{"id":"`+id+`","type":"finding","status":"current",
+  "summary":"a fact","scope":"hub","hubs":["git"],"evidence":["`+m.Path+`"],"sources":["`+m.Path+`"],"body":"a fact"}}`)
+				}
+				return llm.Result{JSON: json.RawMessage(`{"ops":[` + strings.Join(ops, ",") + `]}`)}
+			}}
+			ledger, err := llm.OpenLedger(filepath.Join(brain, ".index", "brain.db"), filepath.Join(brain, ".data", "llm"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ledger.Close()
+			acts := &Activities{Cfg: Config{BrainRoot: brain, SkillsDir: skills, BrainBin: filepath.Join(brain, "none")},
+				LLM: fake, Ledger: ledger}
+
+			first := runDreamDeployedAt(t, acts, t0)
+			if r := step(first, "file").Reason; !strings.Contains(r, "1 captures left out wait for the next dream") {
+				t.Fatalf("first dream's file reason %q; want it to say the capture no op cites waits", r)
+			}
+			second := runDreamDeployedAt(t, acts, t0.Add(13*time.Hour))
+			if len(asked) != 2 || len(asked[1]) != 1 || asked[1][0].Path != "inbox/b.md" || asked[1][0].Attempt != 1 {
+				t.Fatalf("file step asked %+v; want the second dream to ask again for inbox/b.md alone, attempt 1", asked)
+			}
+			_, err = os.Stat(filepath.Join(brain, "notes/finding-b-fact.md"))
+			if filed := err == nil; filed != tc.retryFiles {
+				t.Fatalf("inbox/b.md filed %v after the second dream, want %v", filed, tc.retryFiles)
+			}
+			if r := step(second, "file").Reason; tc.reason2 != "" && !strings.Contains(r, tc.reason2) {
+				t.Fatalf("second dream's file reason %q; want %q", r, tc.reason2)
+			}
+			runDreamDeployedAt(t, acts, t0.Add(26*time.Hour))
+			if len(asked) != 2 {
+				t.Fatalf("a third dream asked the file step again: %+v", asked[2:])
+			}
+		})
+	}
+}
+
+type fileMaterial struct {
+	Path    string `json:"path"`
+	Attempt int    `json:"attempt"`
 }

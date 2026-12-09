@@ -87,7 +87,11 @@ cap applies what fits, so it cannot stop learn in every dream. A capture of the 
 belongs to the oldest of the run's captures that its `sources` names, and an edit that names none belongs to the
 newest. The file step applies the captures oldest first, each whole. The first capture that the cap has no room for,
 and every capture after it, wait for the next dream: the captures watermark stops before it, and their edits do not go
-to the later steps. The step record says how many captures wait. In every other step, the files that one delta op
+to the later steps. The step record says how many captures wait. A capture that no op of the answer names (in
+`sources`, `evidence` or a body) after the applier and the repair is left out. It waits in `waiting_captures` of
+`.brain/dream-state.json` with its `attempt` (the answers that left it out). The next dream gives it to the file step
+first, with `"attempt": 1`. A capture that two answers left out is given up, and the step record names it. A waiting
+capture that the cap holds keeps its attempt and does not move the watermark. In every other step, the files that one delta op
 writes (a `supersede` writes the new note and the old one) are a group (`Edit.Group`, set from `delta.File.Group`):
 the cap reserves the new files of the whole group at its first edit, so the group lands whole or is held whole.
 Anything else is listed in

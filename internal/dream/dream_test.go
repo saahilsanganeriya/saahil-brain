@@ -73,9 +73,14 @@ func runDream(t *testing.T, acts *Activities, in Input, start time.Time) Report 
 // runDreamDeployed runs a forced dream with SkillStep under the LLMStep activity name, as brain-worker registers it.
 func runDreamDeployed(t *testing.T, acts *Activities) Report {
 	t.Helper()
+	return runDreamDeployedAt(t, acts, time.Now().UTC())
+}
+
+func runDreamDeployedAt(t *testing.T, acts *Activities, start time.Time) Report {
+	t.Helper()
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
-	env.SetStartTime(time.Now().UTC())
+	env.SetStartTime(start)
 	env.RegisterWorkflow(DreamWorkflow)
 	env.RegisterActivity(acts)
 	env.OnActivity(acts.LLMStep, mock.Anything, mock.Anything).Return(
