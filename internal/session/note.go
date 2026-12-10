@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -143,7 +144,8 @@ type fingerprint struct {
 }
 
 // existingNotes finds this session's notes (any month, any slug) by the session_id in their frontmatter. A sync
-// conflict copy carries the same session_id but is the sync's to archive, never the note.
+// conflict copy carries the same session_id but is the sync's to archive, never the note. A note whose frontmatter
+// never closes (an earlier writer cut it) matches no transcript, so it is written again.
 func existingNotes(dir, id string) map[string]fingerprint {
 	out := map[string]fingerprint{}
 	matches, _ := filepath.Glob(filepath.Join(dir, "*", "*", "*-"+short(id)+"-*.md"))
@@ -151,22 +153,25 @@ func existingNotes(dir, id string) map[string]fingerprint {
 		if config.IsSyncConflictCopy(filepath.Base(path)) {
 			continue
 		}
-		front := readFrontmatter(path)
+		front, closed := readFrontmatter(path)
 		if front["session_id"] != id {
 			continue
 		}
 		size, _ := strconv.ParseInt(front["transcript_size"], 10, 64)
+		if !closed {
+			size = -1
+		}
 		redact, _ := strconv.Atoi(front["redact_version"])
 		out[path] = fingerprint{size: size, mtime: front["transcript_mtime"], redact: redact}
 	}
 	return out
 }
 
-func readFrontmatter(path string) map[string]string {
+func readFrontmatter(path string) (map[string]string, bool) {
 	out := map[string]string{}
 	f, err := os.Open(path)
 	if err != nil {
-		return out
+		return out, false
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
@@ -177,7 +182,7 @@ func readFrontmatter(path string) map[string]string {
 			continue
 		}
 		if line == "---" {
-			break
+			return out, true
 		}
 		if k, v, ok := strings.Cut(line, ": "); ok {
 			if unq, err := strconv.Unquote(v); err == nil {
@@ -186,7 +191,7 @@ func readFrontmatter(path string) map[string]string {
 			out[k] = v
 		}
 	}
-	return out
+	return out, false
 }
 
 func writeAtomic(path string, body []byte) error {
@@ -241,16 +246,17 @@ func slugFor(s *Session) string {
 
 // ---- rendering ----
 
-type limits struct{ touched, produced, prompts int }
+type limits struct{ touched, produced, prompts, lists int } // lists caps prs and messages
 
 // renderFitted lays the note out per FORMAT.md and fits it under MaxNoteBytes by trimming the least-used files first, then
-// later prompts. The same transcript always renders to the same bytes.
+// later prompts, then the later PRs and messages, so the frontmatter always closes. The same transcript always renders
+// to the same bytes.
 func renderFitted(s *Session, machine config.Machine, fp fingerprint) []byte {
 	try := func(lim limits) ([]byte, bool) {
 		out := Redact(render(s, machine, fp, lim))
 		return []byte(out), len(out) <= MaxNoteBytes
 	}
-	lim := limits{touched: maxListed, produced: maxListed, prompts: len(s.Prompts)}
+	lim := limits{touched: maxListed, produced: maxListed, prompts: len(s.Prompts), lists: math.MaxInt}
 	for {
 		if out, ok := try(lim); ok {
 			return out
@@ -262,26 +268,26 @@ func renderFitted(s *Session, machine config.Machine, fp fingerprint) []byte {
 	}
 	// Keep as many of the earliest prompts as fit; fewer prompts is never more bytes, so binary search.
 	if lo := min(5, len(s.Prompts)); lo < len(s.Prompts) {
-		if _, ok := try(limits{lim.touched, lim.produced, lo}); ok {
+		if _, ok := try(limits{lim.touched, lim.produced, lo, lim.lists}); ok {
 			hi := len(s.Prompts)
 			for hi-lo > 1 {
 				mid := (lo + hi) / 2
-				if _, ok := try(limits{lim.touched, lim.produced, mid}); ok {
+				if _, ok := try(limits{lim.touched, lim.produced, mid, lim.lists}); ok {
 					lo = mid
 				} else {
 					hi = mid
 				}
 			}
-			out, _ := try(limits{lim.touched, lim.produced, lo})
+			out, _ := try(limits{lim.touched, lim.produced, lo, lim.lists})
 			return out
 		}
 	}
-	for _, last := range []limits{{10, 10, 1}, {0, 0, 1}} {
+	for _, last := range []limits{{10, 10, 1, math.MaxInt}, {0, 0, 1, math.MaxInt}, {0, 0, 1, 64}, {0, 0, 1, 16}, {0, 0, 1, 4}} {
 		if out, ok := try(last); ok {
 			return out
 		}
 	}
-	out, _ := try(limits{0, 0, 0})
+	out, _ := try(limits{0, 0, 0, 0})
 	return []byte(truncateBytes(string(out), MaxNoteBytes-1) + "\n")
 }
 
@@ -293,7 +299,7 @@ func render(s *Session, machine config.Machine, fp fingerprint, lim limits) stri
 	touched := firstN(s.paths.ranked(false), lim.touched)
 	produced := firstN(s.paths.ranked(true), lim.produced)
 	messages := make([]string, 0, len(s.Messages))
-	for _, m := range s.Messages {
+	for _, m := range firstN(s.Messages, lim.lists) {
 		from, to := orSelf(m.From, self), orSelf(m.To, self)
 		messages = append(messages, fmt.Sprintf("{from: %s, to: %s, id: %s}", yamlScalar(from), yamlScalar(to), yamlScalar(m.ID)))
 	}
@@ -317,7 +323,7 @@ func render(s *Session, machine config.Machine, fp fingerprint, lim limits) stri
 	field("works", yamlList(s.paths.works()))
 	field("touched", yamlList(touched))
 	field("produced", yamlList(produced))
-	field("prs", yamlList(s.PRs))
+	field("prs", yamlList(firstN(s.PRs, lim.lists)))
 	field("corrections", strconv.Itoa(s.Corrections))
 	field("messages", "["+strings.Join(messages, ", ")+"]")
 	b.WriteString("---\n\n## Owner prompts\n\n")

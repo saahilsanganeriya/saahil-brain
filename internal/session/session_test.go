@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"saahil.local/brain/internal/config"
 
 	"saahil.local/brain/internal/config/identitytest"
@@ -359,5 +361,46 @@ func TestCompactTimestampIsNotRandomness(t *testing.T) {
 	secret := "job_20261111T144847Z_Qx7Lm2Np9Rt4Vw8Yz3Ab6Cd1" // synthetic: random mixed case after the clock
 	if !IsLikelySecret(secret) {
 		t.Errorf("secret carrying a clock not judged a secret: %q", secret)
+	}
+}
+
+// Catches a note whose PR and message lists alone pass 8 KB being cut inside its frontmatter (no closing ---): the
+// learn step then failed on that session in every dream ("yaml: … unexpected end of stream"), and the index and
+// evals read nothing of it. The lists give way before the frontmatter does, and the boxes it worked on stay.
+func TestNoteWithLongListsKeepsItsFrontmatter(t *testing.T) {
+	s := &Session{ID: "33333333-3333-4333-8444-555555555555",
+		Started: time.Date(2026, 10, 28, 1, 0, 0, 0, time.UTC), Ended: time.Date(2026, 12, 10, 5, 0, 0, 0, time.UTC)}
+	for i := range 400 {
+		s.PRs = append(s.PRs, fmt.Sprintf("example-org/work-repo#%d", 10000+i))
+		s.Messages = append(s.Messages, Message{From: fmt.Sprintf("peer:worker-%03d", i), To: "devbox:coordinator",
+			ID: fmt.Sprintf("00000000-0000-4000-8000-%012d", i)})
+	}
+	s.paths = pathCounter{uses: map[string]*pathUse{}}
+	s.paths.add("work/box-a/STATE.md", false)
+	note := string(renderFitted(s, "devbox", fingerprint{size: 1, mtime: "2026-12-10T05:00:00Z", redact: 1}))
+	if len(note) > MaxNoteBytes {
+		t.Fatalf("note is %d bytes, cap %d", len(note), MaxNoteBytes)
+	}
+	fm, _, ok := strings.Cut(strings.TrimPrefix(note, "---\n"), "\n---\n")
+	var parsed struct {
+		Works []string `yaml:"works"`
+		PRs   []string `yaml:"prs"`
+	}
+	if !ok || yaml.Unmarshal([]byte(fm), &parsed) != nil {
+		t.Fatalf("frontmatter cut or unparseable (closed %v):\n%s", ok, note[max(0, len(note)-300):])
+	}
+	if len(parsed.Works) != 1 || parsed.Works[0] != "box-a" || len(parsed.PRs) == 0 {
+		t.Fatalf("works %v and some PRs must stay: %d PRs", parsed.Works, len(parsed.PRs))
+	}
+
+	// a note an earlier writer cut inside its frontmatter is rewritten, though its transcript did not change
+	transcript, brain := projectsFixture(t), t.TempDir()
+	first, whole := writeNote(t, transcript, brain)
+	end := strings.Index(whole, "\n---\n")
+	if err := os.WriteFile(first.Path, []byte(whole[:end]+"…"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if again, note := writeNote(t, transcript, brain); again.Status != Written || note != whole {
+		t.Fatalf("a note with an unclosed frontmatter must be rewritten whole: %s, identical %v", again.Status, note == whole)
 	}
 }

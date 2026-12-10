@@ -58,6 +58,9 @@ code: `links_to part_of section_of copy_of mentions touched produced_by learned_
 
 ## Session note (`sessions/…`)
 
+A note over 8 KB gives way in this order: the least-used files of `touched` and `produced`, the later prompts, then
+the later `prs` and `messages`. The frontmatter always closes, so the note always parses.
+
 The path is fixed at the note's first write: `<slug>` is the session's name (or first prompt) then. A later `/rename`
 changes `name:`, never the path, because notes cite a session note by its path.
 
