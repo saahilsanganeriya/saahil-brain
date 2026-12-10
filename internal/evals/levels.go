@@ -45,7 +45,11 @@ func (e *Env) levelZero(cwd, prompt string, g leakGuard) ([]string, error) {
 		return nil, err
 	}
 	links := linkedIDs(e.Index, "memory/MEMORY.md", memory, memory)
-	d := hooks.DigestAsOf(e.hooks, e.Index.DB(), cwd, prompt, e.digestVisible(g))
+	hot, err := e.hotAsOf(g, memory)
+	if err != nil {
+		return nil, err
+	}
+	d := hooks.DigestAsOf(e.hooks, e.Index.DB(), cwd, prompt, hot, e.digestVisible(g))
 	for i, source := range d.Sources {
 		if hub, ok := strings.CutPrefix(source, "hub:"); ok {
 			source = "hubs/" + hub + ".md"
@@ -102,6 +106,27 @@ func (e *Env) memoryIndexAsOf(g leakGuard) (string, error) {
 		e.memoryTexts[k] = text
 	}
 	return text, err
+}
+
+// hotAsOf renders hot.md with the production code as of g.start: the sessions that had ended, the work boxes that
+// existed and the notes that existed then.
+func (e *Env) hotAsOf(g leakGuard, memory string) (string, error) {
+	if e.hot == nil {
+		rec, err := filing.LoadHotRecords(e.Index.Root)
+		if err != nil {
+			return "", err
+		}
+		e.hot = rec
+	}
+	return e.hot.Text(g.start, func(p string) bool {
+		switch {
+		case strings.HasPrefix(p, "sessions/"):
+			return g.exist.sessionEndedBefore(p, g.start)
+		case strings.HasPrefix(p, "work/"):
+			return !g.hides(p)
+		}
+		return e.noteExisted(p, g)
+	}, memory), nil
 }
 
 // noteExisted dates a note or hub (filed today, mostly) by its sources: it existed at g.start when its own file did,

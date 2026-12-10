@@ -238,7 +238,7 @@ func TestDigestListsWhatTheWorksSessionsReadMost(t *testing.T) {
 		t.Fatalf("first prompt's digest must list the driver's STATE, then its ledger, and no file read once, folder or quoted file:\n%s", digest)
 	}
 	visible := func(p string) bool { return p != "sessions/devbox/2026/10/2026-10-05-a2-gate.md" }
-	replay := DigestAsOf(f.env, f.db, f.cwd, "Pick up work/slice-y/STATE.md and run gate two.", visible).Text
+	replay := DigestAsOf(f.env, f.db, f.cwd, "Pick up work/slice-y/STATE.md and run gate two.", "", visible).Text
 	if !strings.Contains(replay, "[[work/driver/STATE.md]] (2)") || strings.Contains(replay, "LEDGER") {
 		t.Fatalf("a replay must not count a session that had not ended by its start:\n%s", replay)
 	}

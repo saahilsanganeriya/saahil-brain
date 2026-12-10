@@ -125,8 +125,15 @@ func composeDigest(env Env, header string, withHot bool, work []string, limit in
 		d.Sources = append(d.Sources, source)
 		d.Blocks = append(d.Blocks, block)
 	}
-	if hot, err := os.ReadFile(filepath.Join(env.Root, "hot.md")); withHot && err == nil && seen("hot.md") {
-		add("hot.md", "This week (hot.md)", parse.Markdown(hot).Body, hotChars)
+	if withHot {
+		hot, err := os.ReadFile(filepath.Join(env.Root, "hot.md"))
+		hasHot := err == nil && seen("hot.md")
+		if env.hotAsOf != nil {
+			hot, hasHot = []byte(*env.hotAsOf), true
+		}
+		if hasHot {
+			add("hot.md", "This week (hot.md)", parse.Markdown(hot).Body, hotChars)
+		}
 	}
 	var hubs []string
 	for _, box := range work {

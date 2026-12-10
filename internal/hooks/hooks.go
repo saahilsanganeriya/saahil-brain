@@ -58,6 +58,7 @@ type Env struct {
 	Now      func() time.Time
 	Rebuild  func()             // starts RebuildNames in the background; nil rebuilds nothing
 	Mark     func(phase string) // called as each part of a turn ends; Prompt and the bench time the parts with it
+	hotAsOf  *string            // a replay's hot.md as it rendered then; nil reads <Root>/hot.md
 }
 
 func DefaultEnv() Env {

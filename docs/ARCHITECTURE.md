@@ -65,6 +65,12 @@ useful in another. Some files are loaded into every session; history files are n
 `sessions/`, `journal/`, `work/*/log/`, `.archive/`. This split is the design's main rule. A brain that keeps growing
 one big always-loaded ledger gets ignored by agents; a capped baseline plus never-loaded logs does not.
 
+The dream's render step (`brain render`, code only) writes `MEMORY.md` and `hot.md`. `hot.md` is the start digest's
+"this week": the work boxes of the sessions that ended in the last 7 days (most sessions first, ≤ 8, each linked to
+its STATE.md), then the current notes whose `as_of` is in that week and that `MEMORY.md` does not already link (newest
+first), within 500 words and 2,400 characters. It reads only dated records (session notes, note frontmatter), so the
+evals render it as of each replayed session's start, as they do `MEMORY.md`.
+
 ## 2. Nodes and edges
 
 **In plain words.** The brain is also a graph, but the graph is not a second copy of anything. The index computes

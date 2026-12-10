@@ -25,7 +25,7 @@ func init() {
 		"[--limit N] [--dry-run] [--model haiku|opus] [--seed-hubs]", cmdFile)
 	register("render memory-index", "render memory/MEMORY.md (≤ 200 lines / 25 KB) from global notes and hubs", cmdRenderMemoryIndex)
 	// the dream's render step runs `brain render`; it renders every baseline this build knows
-	register("render", "render the baselines (today: memory/MEMORY.md)", cmdRenderMemoryIndex)
+	register("render", "render the baselines: memory/MEMORY.md and hot.md", cmdRenderMemoryIndex)
 }
 
 func cmdFile(args []string) int {
@@ -169,6 +169,9 @@ func cmdRenderMemoryIndex([]string) int {
 	if err := filing.RenderMemoryIndex(root); err != nil {
 		return fail("%v", err)
 	}
-	fmt.Println("rendered", filepath.Join(root, "memory", "MEMORY.md"))
+	if err := filing.RenderHot(root, time.Now().UTC()); err != nil {
+		return fail("%v", err)
+	}
+	fmt.Println("rendered", filepath.Join(root, "memory", "MEMORY.md"), filepath.Join(root, "hot.md"))
 	return 0
 }

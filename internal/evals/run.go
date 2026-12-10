@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"saahil.local/brain/internal/filing"
 	"saahil.local/brain/internal/hooks"
 	"saahil.local/brain/internal/index"
 	"saahil.local/brain/internal/rank"
@@ -59,6 +60,7 @@ type Env struct {
 	hooks       hooks.Env
 	memoryFiles []string            // notes/*.md and hubs/*.md
 	memoryTexts map[string]string   // kept-notes key → MEMORY.md as rendered from them
+	hot         *filing.HotRecords  // what hot.md renders from, loaded once
 	sources     map[string][]string // note id → its sources
 }
 
